@@ -61,6 +61,26 @@ function settlePendingUpdate(guid: string, sent: FeedItemUpdate, onlyIfUnchanged
     storePendingUpdates(pending)
 }
 
+// The bookmarked list as last seen here, so the side panel can show it
+// offline. Without each item's full content, which can run to tens of
+// kilobytes per post (localStorage holds about 5 MB, shared with the queue).
+const BOOKMARKED_KEY = 'iris-bookmarked'
+
+function toPreview(item: FeedItemPreview): FeedItemPreview {
+    const copy: Record<string, unknown> = {...item}
+    delete copy.encoded_content
+    return copy as FeedItemPreview
+}
+
+function loadSavedBookmarks(): FeedItemPreview[] {
+    try {
+        const raw = localStorage.getItem(BOOKMARKED_KEY)
+        return raw ? JSON.parse(raw) as FeedItemPreview[] : []
+    } catch {
+        return []
+    }
+}
+
 // The flush in flight: callers (resume, list loads, the queue) share it rather
 // than each sending the same changes.
 let flushing: Promise<boolean> | null = null
@@ -144,7 +164,10 @@ export const useFeedItemStore = defineStore('feeditems', {
         },
         async bookmarkItem(feedItem: FeedItemPreview) {
             if (await this.applyUpdate(feedItem, {bookmarked: true}) && !this.bookmarked.includes(feedItem.guid)) {
+                // The list shows items from the cache.
+                this.cache[feedItem.guid] ??= feedItem
                 this.bookmarked.push(feedItem.guid)
+                this.saveBookmarks()
             }
         },
         async unbookmarkItem(feedItem: FeedItemPreview) {
@@ -152,7 +175,15 @@ export const useFeedItemStore = defineStore('feeditems', {
                 const index = this.bookmarked.indexOf(feedItem.guid)
                 if (index >= 0) {
                     this.bookmarked.splice(index, 1)
+                    this.saveBookmarks()
                 }
+            }
+        },
+        saveBookmarks() {
+            try {
+                localStorage.setItem(BOOKMARKED_KEY, JSON.stringify(this.bookmarkedItems.map(toPreview)))
+            } catch {
+                // Ignore storage errors (quota): the list still works online.
             }
         },
         async markItemAsComplete(feedItem: FeedItemPreview, progress: number | null = null) {
@@ -232,6 +263,15 @@ export const useFeedItemStore = defineStore('feeditems', {
 
             this.bookmarkedLoadState = 'loading'
 
+            // Show the saved list while the request is out, and keep it if the
+            // request fails (offline).
+            if (this.bookmarked.length === 0) {
+                for (const item of loadSavedBookmarks()) {
+                    this.cache[item.guid] ??= item
+                    this.bookmarked.push(item.guid)
+                }
+            }
+
             // Bookmarks made or removed offline change what belongs in the list.
             await this.flushPendingUpdates()
             const result = await client.getFeedItems({bookmarked: true, limit: 20})
@@ -247,6 +287,7 @@ export const useFeedItemStore = defineStore('feeditems', {
 
                 this.bookmarkedHasMore = data.length >= 20
                 this.bookmarkedLoadState = 'loaded'
+                this.saveBookmarks()
             } else {
                 this.bookmarkedLoadState = 'error'
             }
@@ -273,6 +314,7 @@ export const useFeedItemStore = defineStore('feeditems', {
                     })
                 )
                 this.bookmarkedHasMore = data.length >= 20
+                this.saveBookmarks()
             }
             // A failed page keeps the list as it was; the button stays to retry.
             this.bookmarkedLoadState = 'loaded'

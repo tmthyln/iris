@@ -24,11 +24,14 @@ const downloadStore = useDownloadStore()
 
 const fetchedItem = ref<FeedItem | null>(null)
 const fetchFailed = ref(false)
-// When the API cannot be reached (offline), a queued or downloaded episode
-// still has a page: the copy kept with it, which has no full content.
+// When the API cannot be reached (offline), a queued, downloaded or
+// bookmarked item still has a page: the copy kept with it, which has no full
+// content.
 const offlineItem = computed<FeedItem | null>(() => {
     if (!fetchFailed.value) return null
-    const copy = queueStore.items.find(i => i.guid === props.guid) ?? downloadStore.downloadedItems[props.guid]
+    const copy = queueStore.items.find(i => i.guid === props.guid)
+        ?? downloadStore.downloadedItems[props.guid]
+        ?? feedItemStore.cache[props.guid]
     return copy ? {...copy, encoded_content: ''} : null
 })
 const feedItem = computed(() => offlineItem.value ?? fetchedItem.value)

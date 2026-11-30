@@ -2,6 +2,7 @@ import {flushPromises} from '@vue/test-utils'
 import {afterEach, describe, expect, it, vi} from 'vitest'
 import client from '../client.ts'
 import {useDownloadStore} from '../stores/downloads.ts'
+import {useFeedItemStore} from '../stores/feeditems.ts'
 import {err, makeFeed, makeFullItem, makeItem, ok, stubClient, mountApp} from '../testing/helpers.ts'
 import ItemView from './ItemView.vue'
 
@@ -174,5 +175,16 @@ describe('offline', () => {
         expect(wrapper.find('h1').text()).toBe('Episode One')
         expect(wrapper.find('#desc').text()).toBe('About it')
         expect(wrapper.text()).toContain('Play')
+    })
+
+    it('shows a saved bookmark when the item cannot be fetched', async () => {
+        const item = makeItem({title: 'A Saved Post', bookmarked: true})
+        stubClient('getFeedItem', err(null, 'Network unavailable'))
+        stubClient('getAdjacentFeedItems', err(null, 'Network unavailable'))
+
+        const {wrapper} = await mountApp(ItemView, {props: {guid: item.guid}})
+        useFeedItemStore().cache[item.guid] = item
+        await flushPromises()
+        expect(wrapper.find('h1').text()).toBe('A Saved Post')
     })
 })

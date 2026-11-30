@@ -67,7 +67,7 @@ const downloadCount = computed(() => Object.keys(downloadStore.downloadedItems).
     <div v-if="feedItemStore.bookmarkedLoadState === 'loading' && feedItemStore.bookmarkedItems.length === 0">
       Loading bookmarks...
     </div>
-    <div v-else-if="feedItemStore.bookmarkedLoadState === 'error'">
+    <div v-else-if="feedItemStore.bookmarkedLoadState === 'error' && feedItemStore.bookmarkedItems.length === 0">
       Couldn't load your bookmarks.
       <button class="button is-small" @click="feedItemStore.loadBookmarkedItems()">
         Retry
@@ -97,7 +97,7 @@ const downloadCount = computed(() => Object.keys(downloadStore.downloadedItems).
       </li>
     </ul>
     <button
-      v-if="feedItemStore.bookmarkedHasMore && feedItemStore.bookmarkedItems.length > 0"
+      v-if="feedItemStore.bookmarkedHasMore && feedItemStore.bookmarkedItems.length > 0 && feedItemStore.bookmarkedLoadState !== 'error'"
       class="button is-small is-ghost"
       :class="{'is-loading': feedItemStore.bookmarkedLoadState === 'loading'}"
       @click="feedItemStore.loadMoreBookmarkedItems()"

@@ -6,7 +6,10 @@ import {IDBFactory} from 'fake-indexeddb'
 import {useDownloadStore} from './downloads.ts'
 import {useFeedItemStore} from './feeditems.ts'
 
-beforeEach(() => setActivePinia(createPinia()))
+beforeEach(() => {
+    setActivePinia(createPinia())
+    localStorage.clear()
+})
 afterEach(() => vi.restoreAllMocks())
 
 describe('loadFullItem', () => {
@@ -332,6 +335,61 @@ describe('finished and bookmarks changed offline', () => {
 
         stubClient('getFeedItem', ok(makeFullItem({guid: item.guid, finished: false})))
         expect((await store.loadFullItem(item.guid))?.finished).toBe(true)
+    })
+})
+
+describe('the saved bookmarked list', () => {
+    const offline = () => err(null, 'Network unavailable')
+
+    it('is saved on load, without full content, and shown when a later load fails', async () => {
+        const items = [makeFullItem({bookmarked: true, encoded_content: '<p>long</p>'}), makeFullItem({bookmarked: true})]
+        stubClient('getFeedItems', ok(items))
+        await useFeedItemStore().loadBookmarkedItems()
+
+        // The next page load, offline.
+        setActivePinia(createPinia())
+        stubClient('getFeedItems', offline())
+        const store = useFeedItemStore()
+        await store.loadBookmarkedItems()
+        expect(store.bookmarkedLoadState).toBe('error')
+        expect(store.bookmarkedItems.map(i => i.guid)).toEqual(items.map(i => i.guid))
+        expect(store.bookmarkedItems[0]).not.toHaveProperty('encoded_content')
+        expect(store.bookmarkedItems[0]?.title).toBe(items[0].title)
+    })
+
+    it('is shown while the request is out, then replaced by the response', async () => {
+        const saved = makeItem({bookmarked: true})
+        localStorage.setItem('iris-bookmarked', JSON.stringify([saved]))
+        const fresh = makeFullItem({bookmarked: true})
+        const {resolve} = stubClientPending('getFeedItems')
+        const store = useFeedItemStore()
+
+        const loading = store.loadBookmarkedItems()
+        expect(store.bookmarkedItems.map(i => i.guid)).toEqual([saved.guid])
+        await vi.waitFor(() => expect(vi.mocked(client.getFeedItems)).toHaveBeenCalled())
+        resolve(ok([fresh]))
+        await loading
+        expect(store.bookmarkedItems.map(i => i.guid)).toEqual([fresh.guid])
+    })
+
+    it('follows bookmarks added and removed offline, across page loads', async () => {
+        const kept = makeItem({bookmarked: true})
+        localStorage.setItem('iris-bookmarked', JSON.stringify([kept]))
+        stubClient('getFeedItems', offline())
+        stubClient('modifyFeedItem', offline())
+        const store = useFeedItemStore()
+        await store.loadBookmarkedItems()
+
+        const added = makeItem()
+        await store.bookmarkItem(added)
+        expect(store.bookmarkedItems.map(i => i.guid)).toEqual([kept.guid, added.guid])
+        await store.unbookmarkItem(store.bookmarkedItems[0]!)
+
+        setActivePinia(createPinia())
+        const nextLoad = useFeedItemStore()
+        await nextLoad.loadBookmarkedItems()
+        expect(nextLoad.bookmarkedItems.map(i => i.guid)).toEqual([added.guid])
+        expect(nextLoad.bookmarkedItems[0]?.bookmarked).toBe(true)
     })
 })
 

@@ -1,5 +1,5 @@
 import {flushPromises} from '@vue/test-utils'
-import {afterEach, describe, expect, it, vi} from 'vitest'
+import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
 import client from '../client.ts'
 import {useFeedItemStore} from '../stores/feeditems.ts'
 import {useFeedStore} from '../stores/feeds.ts'
@@ -7,6 +7,7 @@ import {useDownloadStore} from '../stores/downloads.ts'
 import {err, makeFeed, makeFullItem, makeItem, ok, stubClient, mountApp} from '../testing/helpers.ts'
 import SidePanel from './SidePanel.vue'
 
+beforeEach(() => localStorage.clear())
 afterEach(() => vi.restoreAllMocks())
 
 async function mountPanel({bookmarked = ok([]) as Awaited<ReturnType<typeof client.getFeedItems>>} = {}) {
@@ -141,5 +142,17 @@ describe('bookmarks', () => {
         await flushPromises()
         expect(vi.mocked(client.modifyFeedItem)).toHaveBeenCalledExactlyOnceWith(item.guid, {bookmarked: false})
         expect(useFeedItemStore().bookmarkedItems).toEqual([])
+    })
+})
+
+describe('bookmarks offline', () => {
+    it('shows the saved list, without the error or "Show more"', async () => {
+        const saved = Array.from({length: 20}, () => makeItem({bookmarked: true}))
+        localStorage.setItem('iris-bookmarked', JSON.stringify(saved))
+        const {wrapper} = await mountPanel({bookmarked: err(null, 'Network unavailable')})
+
+        expect(wrapper.text()).toContain(saved[0].title)
+        expect(wrapper.text()).not.toContain("Couldn't load your bookmarks.")
+        expect(wrapper.text()).not.toContain('Show more bookmarks')
     })
 })
