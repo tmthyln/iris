@@ -110,7 +110,7 @@ export const useQueueStore = defineStore('queue', {
             // The server's queue is stale until the changes made offline
             // reach it, and would otherwise replace them; likewise the
             // progress the items carry.
-            await useFeedItemStore().flushPendingProgress()
+            await useFeedItemStore().flushPendingUpdates()
             const synced = await this.syncPending()
             const result = synced ? await client.getQueue() : null
             const items = result?.ok ? result.data : null

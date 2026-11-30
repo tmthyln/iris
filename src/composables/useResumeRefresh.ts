@@ -22,9 +22,10 @@ const SYNC_RETRY_MS = 60_000
  * the retried call 401s and client.ts navigates to re-authenticate, which
  * reloads the whole app.
  *
- * Also sends the progress and queue changes made while the API was
- * unreachable: on the same occasions, and every minute, since the Worker can
- * be unreachable while the browser still reports being online.
+ * Also sends the item changes (progress, finished, bookmarks) and queue
+ * changes made while the API was unreachable: on the same occasions, and
+ * every minute, since the Worker can be unreachable while the browser still
+ * reports being online.
  */
 export function useResumeRefresh() {
     const feedStore = useFeedStore()
@@ -34,7 +35,7 @@ export function useResumeRefresh() {
     // Don't reload a working queue — that replaces the items and could disturb
     // playback. Only recover from a failed load.
     function syncPending() {
-        void feedItemStore.flushPendingProgress()
+        void feedItemStore.flushPendingUpdates()
         if (queueStore.loadState === 'error') void queueStore.loadQueue() // syncs first
         else if (queueStore.hasPendingChanges()) void queueStore.syncPending()
     }

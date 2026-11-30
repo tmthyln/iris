@@ -191,7 +191,7 @@ describe('updateItemProgress', () => {
 })
 
 describe('progress saved offline', () => {
-    const pending = () => JSON.parse(localStorage.getItem('iris-pending-progress') ?? '{}') as unknown
+    const pending = () => JSON.parse(localStorage.getItem('iris-pending-item-updates') ?? '{}') as unknown
 
     beforeEach(() => localStorage.clear())
 
@@ -214,11 +214,11 @@ describe('progress saved offline', () => {
         const store = useFeedItemStore()
         const item = makeItem()
         await store.updateItemProgress(item, 0.7)
-        expect(await store.flushPendingProgress()).toBe(false)
+        expect(await store.flushPendingUpdates()).toBe(false)
         expect(pending()).toEqual({[item.guid]: {progress: 0.7}})
 
         stubClient('modifyFeedItem', ok(undefined)).mockClear()
-        expect(await store.flushPendingProgress()).toBe(true)
+        expect(await store.flushPendingUpdates()).toBe(true)
         expect(vi.mocked(client.modifyFeedItem)).toHaveBeenCalledExactlyOnceWith(item.guid, {progress: 0.7})
         expect(pending()).toEqual({})
     })
@@ -232,6 +232,106 @@ describe('progress saved offline', () => {
         stubClient('modifyFeedItem', ok(undefined))
         await store.updateItemProgress(item, 0.4)
         expect(pending()).toEqual({})
+    })
+})
+
+describe('finished and bookmarks changed offline', () => {
+    const pending = () => JSON.parse(localStorage.getItem('iris-pending-item-updates') ?? '{}') as unknown
+    const offline = () => stubClient('modifyFeedItem', err(null, 'Network unavailable'))
+
+    beforeEach(() => localStorage.clear())
+
+    it('are applied locally and kept, merged per item, for later', async () => {
+        offline()
+        const store = useFeedItemStore()
+        const item = makeItem()
+        store.recent.push(item.guid)
+
+        await store.bookmarkItem(item)
+        await store.updateItemProgress(item, 0.4)
+        await store.markItemAsComplete(item)
+        expect(item).toMatchObject({bookmarked: true, finished: true, progress: 0.4})
+        expect(store.bookmarked).toContain(item.guid)
+        expect(store.recent).not.toContain(item.guid)
+        expect(pending()).toEqual({[item.guid]: {bookmarked: true, finished: true, progress: 0.4}})
+
+        await store.unbookmarkItem(item)
+        await store.markItemAsIncomplete(item)
+        expect(item).toMatchObject({bookmarked: false, finished: false})
+        expect(store.bookmarked).not.toContain(item.guid)
+        expect(pending()).toEqual({[item.guid]: {bookmarked: false, finished: false, progress: 0.4}})
+    })
+
+    it('are sent in one update per item once the API answers', async () => {
+        offline()
+        const store = useFeedItemStore()
+        const item = makeItem()
+        await store.bookmarkItem(item)
+        await store.markItemAsComplete(item)
+
+        stubClient('modifyFeedItem', ok(undefined)).mockClear()
+        expect(await store.flushPendingUpdates()).toBe(true)
+        expect(vi.mocked(client.modifyFeedItem)).toHaveBeenCalledExactlyOnceWith(item.guid, {bookmarked: true, finished: true})
+        expect(pending()).toEqual({})
+        expect(store.hasPendingUpdates()).toBe(false)
+    })
+
+    it('stay pending when a later change to another field gets through', async () => {
+        offline()
+        const store = useFeedItemStore()
+        const item = makeItem()
+        await store.bookmarkItem(item)
+
+        stubClient('modifyFeedItem', ok(undefined))
+        await store.updateItemProgress(item, 0.5)
+        expect(pending()).toEqual({[item.guid]: {bookmarked: true}})
+
+        // The same field getting through supersedes it.
+        await store.unbookmarkItem(item)
+        expect(pending()).toEqual({})
+    })
+
+    it('are neither applied nor kept when the server rejects them', async () => {
+        stubClient('modifyFeedItem', err(404, 'No feed item found'))
+        const store = useFeedItemStore()
+        const item = makeItem()
+        await store.bookmarkItem(item)
+        await store.markItemAsComplete(item)
+        expect(item).toMatchObject({bookmarked: false, finished: false})
+        expect(pending()).toEqual({})
+    })
+
+    it('include positions saved by an earlier release', async () => {
+        localStorage.setItem('iris-pending-progress', JSON.stringify({a: {progress: 0.3}}))
+        offline()
+        const store = useFeedItemStore()
+        await store.bookmarkItem(makeItem({guid: 'a'}))
+        expect(localStorage.getItem('iris-pending-progress')).toBeNull()
+        expect(pending()).toEqual({a: {progress: 0.3, bookmarked: true}})
+    })
+
+    it('are sent before the bookmarked and recent lists load', async () => {
+        offline()
+        const store = useFeedItemStore()
+        const item = makeItem()
+        await store.bookmarkItem(item)
+
+        const modify = stubClient('modifyFeedItem', ok(undefined)).mockClear()
+        const list = stubClient('getFeedItems', ok([makeFullItem({guid: item.guid, bookmarked: true})]))
+        await store.loadBookmarkedItems()
+        expect(modify).toHaveBeenCalledWith(item.guid, {bookmarked: true})
+        expect(modify.mock.invocationCallOrder[0]).toBeLessThan(list.mock.invocationCallOrder[0])
+        expect(store.bookmarked).toEqual([item.guid])
+    })
+
+    it('show on an item fetched while they are still waiting', async () => {
+        offline()
+        const store = useFeedItemStore()
+        const item = makeItem()
+        await store.markItemAsComplete(item)
+
+        stubClient('getFeedItem', ok(makeFullItem({guid: item.guid, finished: false})))
+        expect((await store.loadFullItem(item.guid))?.finished).toBe(true)
     })
 })
 

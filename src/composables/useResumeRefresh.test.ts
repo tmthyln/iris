@@ -152,7 +152,7 @@ describe('changes made offline', () => {
         stubClient('modifyFeedItem', ok(undefined)).mockClear()
         await vi.advanceTimersByTimeAsync(60_000)
         expect(vi.mocked(client.modifyFeedItem)).toHaveBeenCalledOnce()
-        expect(await feedItemStore.flushPendingProgress()).toBe(true)
+        expect(await feedItemStore.flushPendingUpdates()).toBe(true)
         vi.useRealTimers()
     })
 })
