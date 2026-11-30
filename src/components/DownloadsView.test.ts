@@ -1,10 +1,11 @@
 import {describe, expect, it} from 'vitest'
 import {useDownloadStore} from '../stores/downloads.ts'
-import {makeItem, mountApp} from '../testing/helpers.ts'
+import {useFeedStore} from '../stores/feeds.ts'
+import {makeFeed, makeItem, mountApp} from '../testing/helpers.ts'
 import DownloadsView from './DownloadsView.vue'
 
-function seedDownload(store: ReturnType<typeof useDownloadStore>, size: number, downloadedAt: string) {
-    const item = makeItem({enclosure_url: 'https://example.com/a.mp3'})
+function seedDownload(store: ReturnType<typeof useDownloadStore>, size: number, downloadedAt: string, itemOverrides = {}) {
+    const item = makeItem({enclosure_url: 'https://example.com/a.mp3', ...itemOverrides})
     store.downloadedItems[item.guid] = item
     store.statuses[item.guid] = {state: 'downloaded', size, downloadedAt}
     store.totalStorageUsed += size
@@ -36,5 +37,22 @@ describe('DownloadsView', () => {
         seedDownload(useDownloadStore(), 10 * 1024 * 1024, '2024-01-05T12:00:00Z')
         await wrapper.vm.$nextTick()
         expect(wrapper.text()).toContain('10.0 MB used')
+    })
+
+    it('offers play and queue for each download, without the feed list', async () => {
+        const {wrapper} = await mountApp(DownloadsView)
+        seedDownload(useDownloadStore(), 1024, '2024-01-05T12:00:00Z')
+        await wrapper.vm.$nextTick()
+        expect(wrapper.find('.box').text()).toContain('Play')
+        expect(wrapper.find('.box').text()).toContain('playlist_add')
+    })
+
+    it('names the feed of each download when it is known', async () => {
+        const {wrapper} = await mountApp(DownloadsView)
+        const feed = makeFeed({type: 'podcast', title: 'The Show', alias: ''})
+        useFeedStore().feeds = [feed]
+        seedDownload(useDownloadStore(), 1024, '2024-01-05T12:00:00Z', {source_feed: feed.guid})
+        await wrapper.vm.$nextTick()
+        expect(wrapper.find('.feed-title').text()).toBe('The Show')
     })
 })

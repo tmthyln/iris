@@ -2,6 +2,7 @@ import {defineStore} from "pinia";
 import type {AdjacentFeedItems, FeedItem, FeedItemPreview, LoadingState} from "../types.ts";
 import client, {unanswered} from '../client'
 import {prefetchImagesFromHtml} from "../htmlproc.ts";
+import {type DownloadedItemPatch, useDownloadStore} from "./downloads.ts";
 
 type ProgressUpdate = {progress: number, finished?: true}
 
@@ -106,41 +107,23 @@ export const useFeedItemStore = defineStore('feeditems', {
         async bookmarkItem(feedItem: FeedItemPreview) {
             const success = (await client.modifyFeedItem(feedItem.guid, {bookmarked: true})).ok
             if (success) {
-                const cachedFeedItem = this.cache[feedItem.guid]
-                if (cachedFeedItem) {
-                    cachedFeedItem.bookmarked = true
-                }
-                const cachedFull = this.fullCache[feedItem.guid]
-                if (cachedFull) {
-                    cachedFull.bookmarked = true
-                }
+                this.updateCopies(feedItem, {bookmarked: true})
 
                 const index = this.bookmarked.indexOf(feedItem.guid)
                 if (index < 0) {
                     this.bookmarked.push(feedItem.guid)
                 }
-
-                feedItem.bookmarked = true;
             }
         },
         async unbookmarkItem(feedItem: FeedItemPreview) {
             const success = (await client.modifyFeedItem(feedItem.guid, {bookmarked: false})).ok
             if (success) {
-                const cachedFeedItem = this.cache[feedItem.guid]
-                if (cachedFeedItem) {
-                    cachedFeedItem.bookmarked = false
-                }
-                const cachedFull = this.fullCache[feedItem.guid]
-                if (cachedFull) {
-                    cachedFull.bookmarked = false
-                }
+                this.updateCopies(feedItem, {bookmarked: false})
 
                 const index = this.bookmarked.indexOf(feedItem.guid)
                 if (index >= 0) {
                     this.bookmarked.splice(index, 1)
                 }
-
-                feedItem.bookmarked = false;
             }
         },
         async markItemAsComplete(feedItem: FeedItemPreview, progress: number | null = null) {
@@ -150,22 +133,7 @@ export const useFeedItemStore = defineStore('feeditems', {
                 effectiveProgress ? {finished: true, progress: effectiveProgress} : {finished: true})).ok
 
             if (success) {
-                const cachedFeedItem = this.cache[feedItem.guid]
-                if (cachedFeedItem) {
-                    cachedFeedItem.finished = true
-                    if (effectiveProgress)
-                        cachedFeedItem.progress = effectiveProgress
-                }
-                const cachedFull = this.fullCache[feedItem.guid]
-                if (cachedFull) {
-                    cachedFull.finished = true
-                    if (effectiveProgress)
-                        cachedFull.progress = effectiveProgress
-                }
-
-                feedItem.finished = true
-                if (effectiveProgress)
-                    feedItem.progress = effectiveProgress
+                this.updateCopies(feedItem, effectiveProgress ? {finished: true, progress: effectiveProgress} : {finished: true})
 
                 const index = this.recent.indexOf(feedItem.guid)
                 if (index >= 0) {
@@ -176,16 +144,7 @@ export const useFeedItemStore = defineStore('feeditems', {
         async markItemAsIncomplete(feedItem: FeedItemPreview) {
             const success = (await client.modifyFeedItem(feedItem.guid, {finished: false})).ok
             if (success) {
-                const cachedFeedItem = this.cache[feedItem.guid]
-                if (cachedFeedItem) {
-                    cachedFeedItem.finished = false
-                }
-                const cachedFull = this.fullCache[feedItem.guid]
-                if (cachedFull) {
-                    cachedFull.finished = false
-                }
-
-                feedItem.finished = false
+                this.updateCopies(feedItem, {finished: false})
             }
         },
         async updateItemProgress(feedItem: FeedItemPreview, progress: number) {
@@ -205,18 +164,7 @@ export const useFeedItemStore = defineStore('feeditems', {
                 return
             }
 
-            const cachedFeedItem = this.cache[feedItem.guid]
-            if (cachedFeedItem) {
-                cachedFeedItem.progress = effectiveProgress
-                if (finished)
-                    cachedFeedItem.finished = true
-            }
-            const cachedFull = this.fullCache[feedItem.guid]
-            if (cachedFull) {
-                cachedFull.progress = effectiveProgress
-                if (finished)
-                    cachedFull.finished = true
-            }
+            this.updateCopies(feedItem, update)
 
             if (finished) {
                 const index = this.recent.indexOf(feedItem.guid)
@@ -224,10 +172,19 @@ export const useFeedItemStore = defineStore('feeditems', {
                     this.recent.splice(index, 1)
                 }
             }
-
-            feedItem.progress = effectiveProgress
-            if (finished)
-                feedItem.finished = true
+        },
+        /**
+         * Apply a change to the item and to every copy of it this app keeps:
+         * the list caches and the one stored with its download (which, unlike
+         * the others, outlives the page and is what offline pages show).
+         */
+        updateCopies(feedItem: FeedItemPreview, patch: DownloadedItemPatch) {
+            Object.assign(feedItem, patch)
+            const cached = this.cache[feedItem.guid]
+            if (cached) Object.assign(cached, patch)
+            const cachedFull = this.fullCache[feedItem.guid]
+            if (cachedFull) Object.assign(cachedFull, patch)
+            void useDownloadStore().updateItem(feedItem.guid, patch)
         },
         /**
          * Send the progress saved while the API was unreachable. Resolves to

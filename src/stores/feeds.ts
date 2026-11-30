@@ -4,6 +4,28 @@ import client from "../client.ts";
 
 type FeedLoadedCallback = () => unknown
 
+// The last feed list the API returned, so that offline the app still knows
+// each feed's title, artwork and type (which decides whether its items get
+// play and queue controls).
+const STORAGE_KEY = 'iris-feeds'
+
+function saveFeedsToStorage(feeds: Feed[]) {
+    try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(feeds))
+    } catch {
+        // Ignore storage errors
+    }
+}
+
+function loadFeedsFromStorage(): Feed[] {
+    try {
+        const raw = localStorage.getItem(STORAGE_KEY)
+        return raw ? JSON.parse(raw) as Feed[] : []
+    } catch {
+        return []
+    }
+}
+
 export const useFeedStore = defineStore('feeds', {
     state: () => ({
         feeds: [] as Feed[],
@@ -51,11 +73,18 @@ export const useFeedStore = defineStore('feeds', {
 
             this.feedsLoadState = 'loading'
 
+            // Show the saved list while the request is out, and keep it if the
+            // request fails (offline).
+            if (this.feeds.length === 0) {
+                this.feeds.push(...loadFeedsFromStorage())
+            }
+
             const result = await client.getFeeds()
             const data = result.ok ? result.data : null
             if (data) {
                 this.feeds.length = 0;
                 this.feeds.push(...data);
+                saveFeedsToStorage(data)
 
                 this.feedsLoadState = 'loaded'
                 this.feedsLoadedAt = Date.now()

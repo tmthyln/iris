@@ -1,6 +1,7 @@
 import {flushPromises} from '@vue/test-utils'
 import {afterEach, describe, expect, it, vi} from 'vitest'
 import client from '../client.ts'
+import {useDownloadStore} from '../stores/downloads.ts'
 import {err, makeFeed, makeFullItem, makeItem, ok, stubClient, mountApp} from '../testing/helpers.ts'
 import ItemView from './ItemView.vue'
 
@@ -150,5 +151,28 @@ describe('failure', () => {
         stubClient('getAdjacentFeedItems', err(404, 'No feed item found'))
         const {wrapper} = await mountItem('missing')
         expect(wrapper.find('h1').text()).toBe('')
+    })
+})
+
+describe('offline', () => {
+    it('shows the copy kept with a download when the item cannot be fetched', async () => {
+        const feed = makeFeed({type: 'podcast', title: 'The Show'})
+        const item = makeItem({source_feed: feed.guid, title: 'Episode One', description: '<p id="desc">About it</p>', enclosure_url: 'https://example.com/a.mp3'})
+        localStorage.setItem('iris-feeds', JSON.stringify([feed]))
+        stubClient('getFeeds', err(null, 'Network unavailable'))
+        stubClient('getFeedItem', err(null, 'Network unavailable'))
+        stubClient('getAdjacentFeedItems', err(null, 'Network unavailable'))
+        stubClient('listTranscripts', err(null, 'Network unavailable'))
+
+        const {wrapper} = await mountApp(ItemView, {props: {guid: item.guid}})
+        const downloads = useDownloadStore()
+        downloads.downloadedItems[item.guid] = item
+        downloads.statuses[item.guid] = {state: 'downloaded', size: 1, downloadedAt: '2024-01-05T12:00:00Z'}
+        await flushPromises()
+        localStorage.clear()
+
+        expect(wrapper.find('h1').text()).toBe('Episode One')
+        expect(wrapper.find('#desc').text()).toBe('About it')
+        expect(wrapper.text()).toContain('Play')
     })
 })

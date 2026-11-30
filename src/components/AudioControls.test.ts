@@ -54,6 +54,25 @@ describe('per-feed-type buttons', () => {
     })
 })
 
+describe('without the feed (offline, feed list never loaded)', () => {
+    it('keeps the playback buttons for a downloaded episode', async () => {
+        const {item} = podcastSetup()
+        const {wrapper} = await mountControls(null, item)
+        useDownloadStore().statuses[item.guid] = {state: 'downloaded', size: 1, downloadedAt: '2024-01-05T12:00:00Z'}
+        await wrapper.vm.$nextTick()
+
+        expect(wrapper.text()).toContain('Play')
+        button(wrapper, 'playlist_add')
+        button(wrapper, 'download_done')
+    })
+
+    it('shows only finished/bookmark for an episode that is neither downloaded nor queued', async () => {
+        const {item} = podcastSetup()
+        const {wrapper} = await mountControls(null, item)
+        expect(wrapper.findAll('button')).toHaveLength(2)
+    })
+})
+
 describe('playing', () => {
     it('starts playback of a new item at the front of the queue', async () => {
         const {feed, item} = podcastSetup()

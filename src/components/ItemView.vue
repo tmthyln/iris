@@ -4,7 +4,9 @@ import {useTimeAgo, useTitle} from "@vueuse/core";
 import {useRouter} from "vue-router";
 import {useFeedStore} from "../stores/feeds.ts";
 import {useFeedItemStore} from "../stores/feeditems.ts";
-import {type AdjacentFeedItems, type Feed, type FeedItem} from "../types.ts";
+import {useQueueStore} from "../stores/queue.ts";
+import {useDownloadStore} from "../stores/downloads.ts";
+import {type AdjacentFeedItems, type FeedItem} from "../types.ts";
 import {safeLinkUrl, sanitizeHTML, useUnescapedHTML} from "../htmlproc.ts";
 import AudioControls from "./AudioControls.vue";
 import TranscriptView from "./TranscriptView.vue";
@@ -17,9 +19,20 @@ const props = defineProps<{
 const router = useRouter()
 const feedStore = useFeedStore()
 const feedItemStore = useFeedItemStore()
+const queueStore = useQueueStore()
+const downloadStore = useDownloadStore()
 
-const feedItem = ref<FeedItem | null>(null)
-const feed = ref<Feed | null>(null)
+const fetchedItem = ref<FeedItem | null>(null)
+const fetchFailed = ref(false)
+// When the API cannot be reached (offline), a queued or downloaded episode
+// still has a page: the copy kept with it, which has no full content.
+const offlineItem = computed<FeedItem | null>(() => {
+    if (!fetchFailed.value) return null
+    const copy = queueStore.items.find(i => i.guid === props.guid) ?? downloadStore.downloadedItems[props.guid]
+    return copy ? {...copy, encoded_content: ''} : null
+})
+const feedItem = computed(() => offlineItem.value ?? fetchedItem.value)
+const feed = computed(() => feedItem.value ? feedStore.getFeedById(feedItem.value.source_feed) : null)
 const isFetchingItem = ref(true)
 const adjacent = ref<AdjacentFeedItems>({ prev: null, next: null })
 const transcriptOpen = ref(false)
@@ -29,6 +42,7 @@ const contentHtml = computed(() => sanitizeHTML(feedItem.value?.encoded_content)
 useTitle(computed(() => feedItem.value ? `${feedItem.value.title} — Iris` : 'Iris'))
 async function fetchFeedItem() {
     const guid = props.guid
+    fetchFailed.value = false
     const [data, adjacentData] = await Promise.all([
         feedItemStore.loadFullItem(guid),
         feedItemStore.loadAdjacent(guid),
@@ -37,17 +51,18 @@ async function fetchFeedItem() {
     if (guid !== props.guid) return
 
     if (data) {
-        feedItem.value = data;
+        fetchedItem.value = data;
         isFetchingItem.value = false
 
         await feedStore.afterFeedsLoaded(async () => {
-            feed.value = feedStore.getFeedById(data.source_feed)
-
-            if (feed.value?.type === 'blog' && !data.finished && feedItem.value) {
+            const itemFeed = feedStore.getFeedById(data.source_feed)
+            if (itemFeed?.type === 'blog' && !data.finished && fetchedItem.value) {
                 await client.modifyFeedItem(data.guid, { finished: true })
-                feedItem.value.finished = true
+                fetchedItem.value.finished = true
             }
         })
+    } else {
+        fetchFailed.value = true
     }
     if (adjacentData) {
         adjacent.value = adjacentData

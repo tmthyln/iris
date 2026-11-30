@@ -286,3 +286,63 @@ describe('scheduleDelete', () => {
         await vi.waitFor(() => expect(nextSession.getStatus(item.guid)).toBe('idle'))
     })
 })
+
+describe('the downloaded item', () => {
+    it('is kept with the download and follows updates across page loads', async () => {
+        const item = reactive(audioItem())
+        stubMediaFetch()
+        const store = useDownloadStore()
+        await store.init()
+        await store.downloadItem(item)
+
+        await store.updateItem(item.guid, {progress: 0.4, bookmarked: true})
+        // A copy: the caller's object (the queue's) changing does not change it.
+        item.pinned_audio = true
+
+        setActivePinia(createPinia())
+        const nextSession = useDownloadStore()
+        await nextSession.init()
+        expect(nextSession.downloadedItems[item.guid]).toMatchObject({progress: 0.4, bookmarked: true, pinned_audio: false})
+        expect(nextSession.isPinnedCopy(item.guid)).toBe(false)
+    })
+
+    it('ignores updates to an item that is not downloaded', async () => {
+        const store = useDownloadStore()
+        await store.init()
+        await store.updateItem('missing', {progress: 0.5})
+        expect(store.downloadedItems['missing']).toBeUndefined()
+    })
+
+    it('is read from the audio record of a download made before the item store existed', async () => {
+        const item = audioItem()
+        // A version 3 database, as an earlier release left it.
+        await new Promise<void>((resolve, reject) => {
+            const request = indexedDB.open('iris-downloads', 3)
+            request.onupgradeneeded = () => {
+                const db = request.result
+                db.createObjectStore('audio', {keyPath: 'guid'}).put({
+                    guid: item.guid,
+                    blob: new Blob([new Uint8Array(10)]),
+                    enclosure_url: item.enclosure_url,
+                    enclosure_type: item.enclosure_type,
+                    size: 10,
+                    downloaded_at: '2024-01-05T12:00:00Z',
+                    item_data: item,
+                })
+                db.createObjectStore('pending_deletions', {keyPath: 'guid'})
+            }
+            request.onsuccess = () => { request.result.close(); resolve() }
+            request.onerror = () => reject(request.error ?? new Error('open failed'))
+        })
+
+        const store = useDownloadStore()
+        await store.init()
+        expect(store.downloadedItems[item.guid]).toEqual(item)
+
+        await store.updateItem(item.guid, {finished: true})
+        setActivePinia(createPinia())
+        const nextSession = useDownloadStore()
+        await nextSession.init()
+        expect(nextSession.downloadedItems[item.guid]?.finished).toBe(true)
+    })
+})

@@ -2,6 +2,8 @@ import {createPinia, setActivePinia} from 'pinia'
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
 import client from '../client.ts'
 import {err, makeFullItem, makeItem, ok, stubClient, stubClientPending} from '../testing/helpers.ts'
+import {IDBFactory} from 'fake-indexeddb'
+import {useDownloadStore} from './downloads.ts'
 import {useFeedItemStore} from './feeditems.ts'
 
 beforeEach(() => setActivePinia(createPinia()))
@@ -402,5 +404,29 @@ describe('list getters', () => {
 
         expect(store.recentItems).toEqual([item])
         expect(store.bookmarkedItems).toEqual([item])
+    })
+})
+
+describe('the copy kept with a download', () => {
+    beforeEach(() => {
+        localStorage.clear()
+        globalThis.indexedDB = new IDBFactory()
+    })
+
+    it('gets the progress, finished and bookmarked changes, offline too', async () => {
+        const downloads = useDownloadStore()
+        await downloads.init()
+        const item = makeItem({progress: 0.2})
+        downloads.downloadedItems[item.guid] = {...item}
+        const store = useFeedItemStore()
+
+        stubClient('modifyFeedItem', err(null, 'Network unavailable'))
+        await store.updateItemProgress(item, 0.6)
+        expect(downloads.downloadedItems[item.guid]?.progress).toBe(0.6)
+
+        stubClient('modifyFeedItem', ok(undefined))
+        await store.bookmarkItem(item)
+        await store.markItemAsComplete(item)
+        expect(downloads.downloadedItems[item.guid]).toMatchObject({bookmarked: true, finished: true})
     })
 })

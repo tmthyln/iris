@@ -26,6 +26,12 @@ const feed = computed(() => feedStore.getFeedById(props.feedItem.source_feed))
 /* Queuing and Playing */
 const queueStore = useQueueStore()
 
+// Without the feed (the feed list never loaded, offline), a downloaded or
+// queued episode is still known to be audio, and keeps its controls.
+const isPodcast = computed(() => feed.value
+    ? feed.value.type === 'podcast'
+    : downloadStore.isDownloaded(props.feedItem.guid) || queueStore.itemQueuedOrPlaying(props.feedItem))
+
 const playingStatus = computed(() => {
     if (queueStore.itemPlaying(props.feedItem)) {
         return queueStore.paused ? 'paused' : 'playing';
@@ -134,8 +140,8 @@ const transcriptStatus = computed<'none' | 'in-progress' | 'complete' | 'error'>
     return 'none'
 })
 
-watch([() => props.feedItem.guid, feed], ([guid, currentFeed]) => {
-    if (props.showTranscript && currentFeed?.type === 'podcast' && props.feedItem.enclosure_url) {
+watch([() => props.feedItem.guid, isPodcast], ([guid, podcast]) => {
+    if (props.showTranscript && podcast && props.feedItem.enclosure_url) {
         void transcriptStore.refresh(guid)
     }
 }, {immediate: true})
@@ -155,7 +161,7 @@ function onTranscriptClick() {
 <template>
   <div class="is-flex is-align-items-center mb-3 is-gap-1">
     <button
-      v-if="feed?.type === 'podcast'"
+      v-if="isPodcast"
       class="button tag px-3 is-rounded is-medium is-gap-1"
       :class="{'has-text-info': true, 'has-text-success': false}"
       @click="playItem"
@@ -183,7 +189,7 @@ function onTranscriptClick() {
     </button>
 
     <button
-      v-if="feed?.type === 'podcast'"
+      v-if="isPodcast"
       ref="toggleQueuedButton"
       class="button is-small px-0 py-1"
       style="border: none;"
@@ -271,7 +277,7 @@ function onTranscriptClick() {
     </button>
 
     <button
-      v-if="feed?.type === 'podcast' && feedItem.enclosure_url"
+      v-if="isPodcast && feedItem.enclosure_url"
       ref="toggleDownloadButton"
       class="button is-small px-0 py-1"
       style="border: none;"
@@ -315,7 +321,7 @@ function onTranscriptClick() {
     </button>
 
     <button
-      v-if="showTranscript && feed?.type === 'podcast' && feedItem.enclosure_url"
+      v-if="showTranscript && isPodcast && feedItem.enclosure_url"
       ref="toggleTranscriptButton"
       class="button is-small px-0 py-1"
       style="border: none;"

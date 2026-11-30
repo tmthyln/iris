@@ -19,8 +19,28 @@ interface DownloadRecord {
     enclosure_type: string | null
     size: number
     downloaded_at: string
-    item_data?: FeedItemPreview  // added in v3; absent on records created before the upgrade
+    // v3 only: the item as it was when downloaded. Since v4 the item lives in
+    // ITEM_STORE_NAME, kept up to date; this is read for older downloads.
+    item_data?: FeedItemPreview
 }
+
+/**
+ * The item a download is of, kept apart from the audio so that its progress,
+ * finished and bookmarked flags can be rewritten cheaply as they change: it
+ * is what the downloads page (and the item page, offline) has to go on when
+ * the API cannot be reached.
+ */
+interface ItemRecord {
+    guid: string
+    item: FeedItemPreview
+}
+
+/**
+ * The fields of a downloaded item that follow the item after it is downloaded.
+ * Not `pinned_audio`: on a download it says whether the file *is* the pinned
+ * copy, which a transcript completed later does not make it.
+ */
+export type DownloadedItemPatch = Partial<Pick<FeedItemPreview, 'progress' | 'finished' | 'bookmarked'>>
 
 interface DeletionRecord {
     guid: string
@@ -30,9 +50,10 @@ interface DeletionRecord {
 /* ── IndexedDB helpers ── */
 
 const DB_NAME = 'iris-downloads'
-const DB_VERSION = 3
+const DB_VERSION = 4
 const STORE_NAME = 'audio'
 const DELETION_STORE_NAME = 'pending_deletions'
+const ITEM_STORE_NAME = 'items'
 
 function openDb(): Promise<IDBDatabase> {
     return new Promise((resolve, reject) => {
@@ -46,6 +67,10 @@ function openDb(): Promise<IDBDatabase> {
             // v2: persistent deletion schedule for post-playback cleanup
             if (!db.objectStoreNames.contains(DELETION_STORE_NAME)) {
                 db.createObjectStore(DELETION_STORE_NAME, {keyPath: 'guid'})
+            }
+            // v4: the downloaded items' metadata, apart from the blobs
+            if (!db.objectStoreNames.contains(ITEM_STORE_NAME)) {
+                db.createObjectStore(ITEM_STORE_NAME, {keyPath: 'guid'})
             }
         }
         request.onsuccess = () => resolve(request.result)
@@ -101,6 +126,33 @@ function dbGetAllMeta(db: IDBDatabase): Promise<{ guid: string; size: number; do
     })
 }
 
+function dbPutItem(db: IDBDatabase, record: ItemRecord): Promise<void> {
+    return new Promise((resolve, reject) => {
+        const tx = db.transaction(ITEM_STORE_NAME, 'readwrite')
+        tx.objectStore(ITEM_STORE_NAME).put(record)
+        tx.oncomplete = () => resolve()
+        tx.onerror = () => reject(tx.error ?? new Error('IndexedDB transaction failed'))
+    })
+}
+
+function dbDeleteItem(db: IDBDatabase, guid: string): Promise<void> {
+    return new Promise((resolve, reject) => {
+        const tx = db.transaction(ITEM_STORE_NAME, 'readwrite')
+        tx.objectStore(ITEM_STORE_NAME).delete(guid)
+        tx.oncomplete = () => resolve()
+        tx.onerror = () => reject(tx.error ?? new Error('IndexedDB transaction failed'))
+    })
+}
+
+function dbGetAllItems(db: IDBDatabase): Promise<ItemRecord[]> {
+    return new Promise((resolve, reject) => {
+        const tx = db.transaction(ITEM_STORE_NAME, 'readonly')
+        const request = tx.objectStore(ITEM_STORE_NAME).getAll()
+        request.onsuccess = () => resolve(request.result as ItemRecord[])
+        request.onerror = () => reject(request.error ?? new Error('IndexedDB request failed'))
+    })
+}
+
 function dbPutDeletion(db: IDBDatabase, record: DeletionRecord): Promise<void> {
     return new Promise((resolve, reject) => {
         const tx = db.transaction(DELETION_STORE_NAME, 'readwrite')
@@ -142,12 +194,14 @@ export const useDownloadStore = defineStore('downloads', () => {
         try {
             db = await openDb()
             const metas = await dbGetAllMeta(db)
+            const items = new Map((await dbGetAllItems(db)).map(record => [record.guid, record.item]))
             let total = 0
             for (const meta of metas) {
                 statuses[meta.guid] = {state: 'downloaded', size: meta.size, downloadedAt: meta.downloadedAt}
                 total += meta.size
-                if (meta.itemData) {
-                    downloadedItems[meta.guid] = meta.itemData
+                const item = items.get(meta.guid) ?? meta.itemData
+                if (item) {
+                    downloadedItems[meta.guid] = item
                 }
             }
             totalStorageUsed.value = total
@@ -242,13 +296,16 @@ export const useDownloadStore = defineStore('downloads', () => {
                 enclosure_type: item.enclosure_type,
                 size: blob.size,
                 downloaded_at: now,
-                // Callers pass items out of reactive state; IndexedDB cannot clone a Proxy.
-                item_data: toRaw(item),
             })
+            // A copy, not the caller's (often the queue's) object, whose
+            // pinned_audio may change without the file changing. Callers pass
+            // items out of reactive state; IndexedDB cannot clone a Proxy.
+            const itemCopy = structuredClone(toRaw(item))
+            await dbPutItem(db, {guid: item.guid, item: itemCopy})
 
             statuses[item.guid] = {state: 'downloaded', size: blob.size, downloadedAt: now}
             totalStorageUsed.value += blob.size
-            downloadedItems[item.guid] = item
+            downloadedItems[item.guid] = itemCopy
 
             // Pre-create the blob URL
             blobUrls[item.guid] = URL.createObjectURL(blob)
@@ -288,6 +345,7 @@ export const useDownloadStore = defineStore('downloads', () => {
                 totalStorageUsed.value -= status.size
             }
             await dbDelete(db, guid)
+            await dbDeleteItem(db, guid)
             await dbDeleteDeletion(db, guid)
             if (blobUrls[guid]) {
                 URL.revokeObjectURL(blobUrls[guid])
@@ -317,6 +375,21 @@ export const useDownloadStore = defineStore('downloads', () => {
         return url
     }
 
+    /**
+     * Record a change to a downloaded item (a no-op for one not downloaded),
+     * so the copy kept with the download stays current across page loads.
+     */
+    async function updateItem(guid: string, patch: DownloadedItemPatch) {
+        const item = downloadedItems[guid]
+        if (!item || !db) return
+        Object.assign(item, patch)
+        try {
+            await dbPutItem(db, {guid, item: structuredClone(toRaw(item))})
+        } catch (err) {
+            report('error', 'Failed to save a downloaded item', {error: err, details: {feedItemGuid: guid}})
+        }
+    }
+
     function isDownloaded(guid: string): boolean {
         const status = statuses[guid]
         return typeof status === 'object' && status.state === 'downloaded'
@@ -342,6 +415,7 @@ export const useDownloadStore = defineStore('downloads', () => {
         deleteDownload,
         scheduleDelete,
         getLocalUrl,
+        updateItem,
         isDownloaded,
         isPinnedCopy,
         getStatus,

@@ -4,7 +4,10 @@ import client from '../client.ts'
 import {err, makeFeed, ok, stubClient, stubClientPending} from '../testing/helpers.ts'
 import {useFeedStore} from './feeds.ts'
 
-beforeEach(() => setActivePinia(createPinia()))
+beforeEach(() => {
+    setActivePinia(createPinia())
+    localStorage.clear()
+})
 afterEach(() => vi.restoreAllMocks())
 
 describe('loadFeeds', () => {
@@ -43,6 +46,35 @@ describe('loadFeeds', () => {
         resolve(ok([makeFeed()]))
         await Promise.all([first, second])
         expect(spy).toHaveBeenCalledOnce()
+    })
+})
+
+describe('the saved feed list', () => {
+    it('is saved on a successful load and shown when a later load fails', async () => {
+        const feeds = [makeFeed(), makeFeed()]
+        stubClient('getFeeds', ok(feeds))
+        await useFeedStore().loadFeeds()
+
+        // The next page load, offline.
+        setActivePinia(createPinia())
+        stubClient('getFeeds', err(null, 'Network unavailable'))
+        const store = useFeedStore()
+        await store.loadFeeds()
+        expect(store.feedsLoadState).toBe('error')
+        expect(store.feeds).toEqual(feeds)
+    })
+
+    it('is shown while the request is out, then replaced by the response', async () => {
+        const saved = [makeFeed()]
+        localStorage.setItem('iris-feeds', JSON.stringify(saved))
+        const fresh = [makeFeed(), makeFeed()]
+        stubClient('getFeeds', ok(fresh))
+        const store = useFeedStore()
+
+        const loading = store.loadFeeds()
+        expect(store.feeds).toEqual(saved)
+        await loading
+        expect(store.feeds).toEqual(fresh)
     })
 })
 

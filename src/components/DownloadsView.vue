@@ -2,11 +2,18 @@
 import {computed} from "vue";
 import {useTitle} from "@vueuse/core";
 import {useDownloadStore} from "../stores/downloads.ts";
+import {useFeedStore} from "../stores/feeds.ts";
 import AudioControls from "./AudioControls.vue";
 
 useTitle('Downloads — Iris')
 
 const downloadStore = useDownloadStore()
+const feedStore = useFeedStore()
+
+function feedTitle(feedGuid: string): string {
+    const feed = feedStore.getFeedById(feedGuid)
+    return feed ? feed.alias || feed.title : ''
+}
 
 const sortedItems = computed(() => {
     return Object.values(downloadStore.downloadedItems).sort((a, b) => {
@@ -53,9 +60,14 @@ function getSize(guid: string): string {
 
     <div v-for="item in sortedItems" :key="item.guid" class="box mb-4">
       <div class="is-flex is-justify-content-space-between is-align-items-baseline mb-2">
-        <router-link :to="{name: 'item', params: {guid: item.guid}}" class="has-text-weight-semibold">
-          {{ item.title }}
-        </router-link>
+        <div>
+          <router-link :to="{name: 'item', params: {guid: item.guid}}" class="has-text-weight-semibold">
+            {{ item.title }}
+          </router-link>
+          <div v-if="feedTitle(item.source_feed)" class="has-text-grey is-size-7 feed-title">
+            {{ feedTitle(item.source_feed) }}
+          </div>
+        </div>
         <span class="has-text-grey is-size-7 ml-3 is-flex-shrink-0">
           {{ getSize(item.guid) }} &middot; {{ formatDownloadedAt(item.guid) }}
         </span>
