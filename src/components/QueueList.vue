@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import {computed, ref} from "vue";
-import {useSortable} from "@vueuse/integrations/useSortable";
 import {useQueueStore} from "../stores/queue.ts";
 import {useFeedStore} from "../stores/feeds.ts";
 import type {FeedItemPreview} from "../types.ts";
 import {useSwipeToDismiss} from "../swipe.ts";
+import {useDragReorder} from "../reorder.ts";
 import {unescapeHTML} from "../htmlproc.ts";
 
 defineProps<{
@@ -17,29 +17,20 @@ const feedStore = useFeedStore()
 
 const upcomingItems = computed(() => queueStore.upcoming)
 
+function moveTo(item: FeedItemPreview, index: number) {
+    // offset by 1 since items[0] is the currently playing item
+    void queueStore.moveItem(item, index + 1)
+}
+
 const queueListEl = ref<HTMLElement>()
-useSortable(queueListEl, upcomingItems, {
-    watchElement: true, // required: queue list is inside a v-if and may not exist at mount time
-    handle: '.drag-handle',
-    animation: 150,
-    delay: 100,
-    delayOnTouchOnly: true,
-    onUpdate() {}, // suppress default which tries to write to the readonly computed
-    onEnd(event) {
-        if (event.oldIndex != null && event.newIndex != null && event.oldIndex !== event.newIndex) {
-            const item = upcomingItems.value[event.oldIndex]
-            // offset by 1 since items[0] is the currently playing item
-            void queueStore.moveItem(item, event.newIndex + 1)
-        }
-    },
-})
+const {dragging, onHandlePointerDown, dragStyle, moveBy} = useDragReorder(queueListEl, () => upcomingItems.value, moveTo)
 
 function playNow(item: FeedItemPreview) {
     void queueStore.playItem(item)
 }
 
 function removeFromQueue(item: FeedItemPreview) {
-    void queueStore.removeItem(item)
+    void queueStore.removeWithUndo(item)
 }
 
 function clearQueue() {
@@ -52,7 +43,11 @@ function feedTitle(item: FeedItemPreview) {
     return title ? unescapeHTML(title) : ''
 }
 
-const {onTouchStart, onTouchMove, onTouchEnd, onTouchCancel, swipeStyle} = useSwipeToDismiss(removeFromQueue, {ignoreSelector: '.drag-handle'})
+const swipe = useSwipeToDismiss(removeFromQueue, {ignoreSelector: '.drag-handle'})
+
+function itemStyle(item: FeedItemPreview) {
+    return dragging.value ? dragStyle(item) : swipe.swipeStyle(item)
+}
 </script>
 
 <template>
@@ -67,20 +62,30 @@ const {onTouchStart, onTouchMove, onTouchEnd, onTouchCancel, swipeStyle} = useSw
         <span class="material-symbols-outlined is-size-6">playlist_remove</span>
       </button>
     </div>
-    <div ref="queueListEl" class="queue-list">
+    <div ref="queueListEl" class="queue-list" :class="{'is-dragging': dragging}">
       <div
-        v-for="item in upcomingItems"
+        v-for="(item, index) in upcomingItems"
         :key="item.guid"
+        :data-guid="item.guid"
         class="queue-item is-flex is-align-items-center px-3 py-2 is-gap-2"
-        :style="swipeStyle(item)"
-        @touchstart="onTouchStart(item, $event)"
-        @touchmove="onTouchMove"
-        @touchend="onTouchEnd(item)"
-        @touchcancel="onTouchCancel"
+        :class="{'is-drag-source': dragging === item.guid}"
+        :style="itemStyle(item)"
+        @pointerdown="swipe.onPointerDown(item, $event)"
+        @pointermove="swipe.onPointerMove"
+        @pointerup="swipe.onPointerUp"
+        @pointercancel="swipe.onPointerCancel"
+        @click.capture="swipe.onClickCapture"
       >
-        <span class="material-symbols-outlined drag-handle has-text-grey" style="cursor: grab; touch-action: none;">
+        <button
+          class="drag-handle material-symbols-outlined has-text-grey"
+          title="Drag to reorder (or use the arrow keys)"
+          :aria-label="`Reorder ${unescapeHTML(item.title)}`"
+          @pointerdown="onHandlePointerDown(item, $event)"
+          @keydown.up.prevent="moveBy(item, -1)"
+          @keydown.down.prevent="moveBy(item, 1)"
+        >
           drag_indicator
-        </span>
+        </button>
         <div class="is-flex-grow-1 queue-item-text">
           <div class="queue-item-title" :class="{'is-size-7': !roomy}">
             {{ unescapeHTML(item.title) }}
@@ -90,6 +95,14 @@ const {onTouchStart, onTouchMove, onTouchEnd, onTouchCancel, swipeStyle} = useSw
           </div>
         </div>
         <button
+          v-if="roomy && index > 0"
+          class="button is-small px-1 control-button"
+          title="Move to top"
+          @click="moveTo(item, 0)"
+        >
+          <span class="material-symbols-outlined is-size-6">vertical_align_top</span>
+        </button>
+        <button
           class="button is-small px-1 control-button"
           title="Play now"
           @click="playNow(item)"
@@ -98,13 +111,20 @@ const {onTouchStart, onTouchMove, onTouchEnd, onTouchCancel, swipeStyle} = useSw
         </button>
         <button
           class="button is-small px-1 control-button"
-          :class="{'is-hidden-mobile': !roomy}"
           title="Remove from queue"
           @click="removeFromQueue(item)"
         >
           <span class="material-symbols-outlined is-size-6">close</span>
         </button>
       </div>
+    </div>
+    <div v-if="queueStore.lastRemoved" class="queue-undo px-4 py-2 is-flex is-align-items-center is-gap-2" role="status">
+      <span class="is-flex-grow-1 queue-undo-text is-size-7">
+        Removed {{ unescapeHTML(queueStore.lastRemoved.item.title) }}
+      </span>
+      <button class="button is-small is-link is-light" @click="queueStore.undoRemove()">
+        Undo
+      </button>
     </div>
   </div>
 </template>
@@ -120,6 +140,8 @@ const {onTouchStart, onTouchMove, onTouchEnd, onTouchCancel, swipeStyle} = useSw
 
 .queue-item {
     border-bottom: 1px solid var(--bulma-border-weak);
+    background-color: var(--bulma-scheme-main);
+    // Vertical scrolling stays the browser's; a sideways move is a swipe (swipe.ts).
     touch-action: pan-y;
     transition: transform 0.2s, opacity 0.2s;
 
@@ -130,6 +152,49 @@ const {onTouchStart, onTouchMove, onTouchEnd, onTouchCancel, swipeStyle} = useSw
     &:hover {
         background-color: var(--bulma-background);
     }
+}
+
+// While a row is dragged the others slide out of its way.
+.is-dragging .queue-item {
+    transition: transform 0.15s;
+}
+
+.is-drag-source {
+    box-shadow: var(--bulma-shadow);
+    opacity: 0.95;
+}
+
+.drag-handle {
+    flex: none;
+    border: none;
+    background: none;
+    padding: 0;
+    color: inherit;
+    cursor: grab;
+    // A drag that starts on the handle is never a scroll or a swipe.
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+
+    .is-dragging & {
+        cursor: grabbing;
+    }
+}
+
+.queue-undo {
+    // Stays in view at the bottom of the popover, which scrolls as a whole.
+    position: sticky;
+    bottom: 0;
+    border-top: 1px solid var(--bulma-border);
+    background-color: var(--bulma-scheme-main);
+}
+
+.queue-undo-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .queue-item-text {
@@ -148,8 +213,11 @@ const {onTouchStart, onTouchMove, onTouchEnd, onTouchCancel, swipeStyle} = useSw
     height: 100%;
     min-height: 0;
 
-    .queue-header {
+    .queue-header, .queue-undo {
         flex: none;
+    }
+
+    .queue-header {
         min-height: 3.5rem;
     }
 
@@ -161,7 +229,7 @@ const {onTouchStart, onTouchMove, onTouchEnd, onTouchCancel, swipeStyle} = useSw
     }
 
     .queue-item:hover {
-        background-color: transparent;
+        background-color: var(--bulma-scheme-main);
     }
 
     .queue-item-title {
@@ -178,7 +246,7 @@ const {onTouchStart, onTouchMove, onTouchEnd, onTouchCancel, swipeStyle} = useSw
         white-space: nowrap;
     }
 
-    .button {
+    .queue-item .button {
         flex: none;
         width: 2.75rem;
         height: 2.75rem;

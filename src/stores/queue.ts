@@ -44,6 +44,10 @@ function sendChange(change: QueueChange) {
 
 let syncing: Promise<boolean> | null = null
 
+// How long a removal from the queue list can be undone.
+export const UNDO_MS = 6000
+let undoTimer: ReturnType<typeof setTimeout> | undefined
+
 function saveQueueToStorage(items: FeedItemPreview[]) {
     try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(items))
@@ -86,11 +90,17 @@ export const useQueueStore = defineStore('queue', {
             pendingStart: null as {guid: string, seconds: number} | null,
             // Where the player is, for the transcript to follow.
             playbackPosition: 0,
+            // The last item removed from the queue list, while it can still be
+            // put back (removeWithUndo / undoRemove).
+            lastRemoved: null as {item: FeedItemPreview, position: number} | null,
         }
     },
     getters: {
         currentlyPlaying: (state) => state.items[0] ?? null,
         upcoming: (state) => state.items.slice(1),
+        // Whether the queue list has anything to show: upcoming items, or the
+        // undo for the last one removed.
+        hasUpNext: (state) => state.items.length > 1 || state.lastRemoved !== null,
     },
     actions: {
         async loadQueue() {
@@ -153,7 +163,31 @@ export const useQueueStore = defineStore('queue', {
             await this.applyChange({op: 'remove', guid: item.guid})
             return true
         },
+        /** Remove an item the user asked to remove, keeping it for undoRemove for a while. */
+        async removeWithUndo(item: FeedItemPreview) {
+            const position = this.items.findIndex(i => i.guid === item.guid)
+            if (position < 0) return false
+            this.forgetRemoved()
+            this.lastRemoved = {item, position}
+            undoTimer = setTimeout(() => this.forgetRemoved(), UNDO_MS)
+            return this.removeItem(item)
+        },
+        /** Put the last removed item back where it was (or as near as the queue now allows). */
+        async undoRemove() {
+            const removed = this.lastRemoved
+            if (!removed) return false
+            this.forgetRemoved()
+            if (this.itemQueuedOrPlaying(removed.item)) return false
+            // Behind the episode playing now, unless nothing is.
+            const position = Math.min(Math.max(removed.position, 1), this.items.length)
+            return this.addItem(removed.item, position)
+        },
+        forgetRemoved() {
+            clearTimeout(undoTimer)
+            this.lastRemoved = null
+        },
         async clearQueue(keepFirst: boolean) {
+            this.forgetRemoved()
             const optimistic = keepFirst ? this.items.slice(0, 1) : []
             this.items = optimistic
             saveQueueToStorage(optimistic)

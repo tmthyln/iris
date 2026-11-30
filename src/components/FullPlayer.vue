@@ -34,7 +34,7 @@ const item = computed(() => queueStore.currentlyPlaying)
 const feed = computed(() => item.value ? feedStore.getFeedById(item.value.source_feed) : null)
 const episodeTitle = computed(() => unescapeHTML(item.value?.title ?? ''))
 const feedTitle = computed(() => unescapeHTML(feed.value?.title ?? ''))
-const nextTitle = computed(() => unescapeHTML(queueStore.upcoming[0]?.title ?? ''))
+const nextTitle = computed(() => unescapeHTML(queueStore.upcoming[0]?.title ?? 'nothing'))
 
 const {resolvedSrc: artwork, onImageError} = usePlaceholderImage(
     toRef(() => feed.value?.image_src),
@@ -72,7 +72,8 @@ watch(() => item.value?.guid, cancelScrub)
 
 /* On a phone the queue takes the artwork's place, keeping the controls under the thumb. */
 const queueShown = ref(false)
-const hasQueue = computed(() => queueStore.upcoming.length > 0)
+// The list also stays while the last item removed can still be put back.
+const hasQueue = computed(() => queueStore.hasUpNext)
 watch(hasQueue, (has) => { if (!has) queueShown.value = false })
 
 /* Dragging the top of the screen down closes it. */
@@ -206,7 +207,7 @@ const dragStyle = computed(() => dragStart.value !== null && dragDistance.value 
         <button
           class="button is-rounded icon-button"
           title="Skip to next in queue"
-          :disabled="isLoading || !hasQueue"
+          :disabled="isLoading || queueStore.upcoming.length === 0"
           @click="emit('skip-next')"
         >
           <span class="material-symbols-outlined">skip_next</span>

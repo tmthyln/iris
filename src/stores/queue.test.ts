@@ -3,7 +3,7 @@ import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
 import client from '../client.ts'
 import {err, makeItem, ok, stubClient, stubClientPending} from '../testing/helpers.ts'
 import {useDownloadStore} from './downloads.ts'
-import {useQueueStore} from './queue.ts'
+import {UNDO_MS, useQueueStore} from './queue.ts'
 
 const STORAGE_KEY = 'iris-queue'
 
@@ -181,6 +181,95 @@ describe('queue mutations', () => {
         expect(store.items).toEqual([b, c, a])
         await call
         expect(vi.mocked(client.moveQueueItem)).toHaveBeenCalledExactlyOnceWith(a.guid, 2)
+    })
+
+    it('moveItem reorders synchronously, before the server answers, in either direction', () => {
+        const [a, b, c, d] = [makeItem(), makeItem(), makeItem(), makeItem()]
+        stubClientPending('moveQueueItem')
+        const store = useQueueStore()
+        store.items = [a, b, c, d]
+
+        void store.moveItem(b, 3)
+        expect(store.items).toEqual([a, c, d, b])
+        void store.moveItem(b, 1)
+        expect(store.items).toEqual([a, b, c, d])
+        expect(storedQueue()).toEqual([a, b, c, d])
+    })
+})
+
+describe('undoable removal', () => {
+    afterEach(() => vi.useRealTimers())
+
+    it('puts a removed item back where it was', async () => {
+        const [a, b, c] = [makeItem(), makeItem(), makeItem()]
+        stubClient('removeQueueItem', ok([a, c]))
+        stubClient('queueFeedItem', ok([a, b, c]))
+        const store = useQueueStore()
+        store.items = [a, b, c]
+
+        await store.removeWithUndo(b)
+        expect(store.items).toEqual([a, c])
+        expect(store.lastRemoved).toEqual({item: b, position: 1})
+        expect(store.hasUpNext).toBe(true)
+
+        await store.undoRemove()
+        expect(vi.mocked(client.queueFeedItem)).toHaveBeenCalledExactlyOnceWith(b.guid, 1)
+        expect(store.items).toEqual([a, b, c])
+        expect(store.lastRemoved).toBeNull()
+    })
+
+    it('keeps the queue open on an undo for the last upcoming item, until it expires', async () => {
+        vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout']})
+        const [a, b] = [makeItem(), makeItem()]
+        stubClient('removeQueueItem', ok([a]))
+        const store = useQueueStore()
+        store.items = [a, b]
+
+        await store.removeWithUndo(b)
+        expect(store.upcoming).toEqual([])
+        expect(store.hasUpNext).toBe(true)
+        await vi.advanceTimersByTimeAsync(UNDO_MS)
+        expect(store.lastRemoved).toBeNull()
+        expect(store.hasUpNext).toBe(false)
+    })
+
+    it('puts the item behind the episode playing now when the queue has shrunk', async () => {
+        const [a, b, c] = [makeItem(), makeItem(), makeItem()]
+        stubClient('removeQueueItem', ok([]))
+        stubClient('queueFeedItem', ok([]))
+        const store = useQueueStore()
+        store.items = [a, b, c]
+
+        await store.removeWithUndo(c)
+        store.items = [b]   // a finished meanwhile
+        void store.undoRemove()
+        expect(store.items).toEqual([b, c])
+    })
+
+    it('does not add an item that is back in the queue already', async () => {
+        const [a, b] = [makeItem(), makeItem()]
+        stubClient('removeQueueItem', ok([a]))
+        stubClient('queueFeedItem', ok([a, b]))
+        const store = useQueueStore()
+        store.items = [a, b]
+
+        await store.removeWithUndo(b)
+        await store.addItem(b)
+        vi.mocked(client.queueFeedItem).mockClear()
+        expect(await store.undoRemove()).toBe(false)
+        expect(client.queueFeedItem).not.toHaveBeenCalled()
+    })
+
+    it('forgets the removal when the queue is cleared', async () => {
+        const [a, b] = [makeItem(), makeItem()]
+        stubClient('removeQueueItem', ok([a]))
+        stubClient('clearQueue', ok([]))
+        const store = useQueueStore()
+        store.items = [a, b]
+
+        await store.removeWithUndo(b)
+        await store.clearQueue(false)
+        expect(store.lastRemoved).toBeNull()
     })
 })
 

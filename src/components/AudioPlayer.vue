@@ -250,8 +250,9 @@ onClickOutside(queuePopover, () => {
     showQueue.value = false
 }, {ignore: ['.queue-toggle-button']})
 
-watch(() => queueStore.upcoming.length, (count) => {
-    if (count === 0) showQueue.value = false
+// Stays open while the last item removed can still be put back.
+watch(() => queueStore.hasUpNext, (has) => {
+    if (!has) showQueue.value = false
 })
 
 /* Full screen player */
@@ -351,7 +352,7 @@ watchEffect(() => {
         </div>
         <div class="player-right">
           <span>{{ useDurationFormat(currentTime).value }} / {{ useDurationFormat(duration).value }}</span>
-          <div v-if="queueStore.upcoming.length" class="queue-toggle-wrapper">
+          <div v-if="queueStore.hasUpNext" class="queue-toggle-wrapper">
             <button
               class="button is-rounded px-2 control-button queue-toggle-button"
               :class="{'has-text-info': showQueue}"

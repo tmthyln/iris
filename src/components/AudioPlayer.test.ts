@@ -3,7 +3,7 @@ import {createPinia, setActivePinia} from 'pinia'
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
 import client from '../client.ts'
 import {useDownloadStore} from '../stores/downloads.ts'
-import {useQueueStore} from '../stores/queue.ts'
+import {UNDO_MS, useQueueStore} from '../stores/queue.ts'
 import {makeItem, ok, stubClient, mountApp} from '../testing/helpers.ts'
 import {flush} from '../telemetry.ts'
 import type {ClientLogEvent} from '../types.ts'
@@ -17,7 +17,10 @@ beforeEach(() => {
     // Nor does its <dialog> have showModal.
     HTMLDialogElement.prototype.showModal = vi.fn()
 })
-afterEach(() => vi.restoreAllMocks())
+afterEach(() => {
+    vi.restoreAllMocks()
+    vi.useRealTimers()
+})
 
 function episode(overrides = {}) {
     return makeItem({enclosure_url: 'https://cdn.example.com/episode.mp3', ...overrides})
@@ -338,7 +341,8 @@ describe('queue popover', () => {
         expect(wrapper.find('.queue-toggle-button').exists()).toBe(false)
     })
 
-    it('closes when the last queued episode is removed', async () => {
+    it('closes once the last queued episode is removed and the undo has gone', async () => {
+        vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout']})
         const [current, upNext] = [episode(), episode()]
         stubClient('removeQueueItem', ok([current]))
         const {wrapper} = await mountPlayer([current, upNext])
@@ -346,6 +350,8 @@ describe('queue popover', () => {
         await wrapper.find('.queue-toggle-button').trigger('click')
         await wrapper.find('.queue-item [title="Remove from queue"]').trigger('click')
         await flushPromises()
+        expect(wrapper.find('.queue-popover .queue-undo').exists()).toBe(true)
+        await vi.advanceTimersByTimeAsync(UNDO_MS)
         expect(wrapper.find('.queue-popover').exists()).toBe(false)
         expect(wrapper.find('.queue-toggle-button').exists()).toBe(false)
     })
@@ -508,6 +514,9 @@ describe('full player', () => {
         const mounted = await openFullPlayer([current, upNext])
         await mounted.wrapper.find('dialog .queue-toggle').trigger('click')
         await mounted.wrapper.find('dialog .queue-item [title="Remove from queue"]').trigger('click')
+        await flushPromises()
+        expect(mounted.wrapper.find('dialog .queue-panel .queue-undo').exists()).toBe(true)
+        mounted.queueStore.forgetRemoved()
         await flushPromises()
 
         expect(mounted.wrapper.find('dialog').classes()).not.toContain('is-queue-shown')
