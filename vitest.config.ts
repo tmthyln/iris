@@ -24,6 +24,7 @@ export default defineConfig({
                     include: ['src/**/*.test.ts'],
                     includeSource: ['src/**/*.ts'],
                     exclude: ['**/node_modules/**', 'src/services/**', 'src/service.ts', 'src/service.test.ts'],
+                    setupFiles: ['src/testing/setup.ts'],
                 },
             },
             {

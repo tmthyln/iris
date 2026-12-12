@@ -1,3 +1,4 @@
+import {flushPromises as flushOnce} from '@vue/test-utils'
 /**
  * Shared helpers for the frontend's tests (the `node` vitest project, jsdom).
  *
@@ -19,6 +20,15 @@ import type {
 /******************************************************************************
  * API results and client stubbing
  *****************************************************************************/
+
+/**
+ * Wait for pending promises and IndexedDB work: the outbox (src/outbox.ts)
+ * writes through to IndexedDB before sending, which takes several event-loop
+ * turns, where @vue/test-utils' flushPromises waits for one.
+ */
+export async function flushPromises(turns = 50) {
+    for (let i = 0; i < turns; i++) await flushOnce()
+}
 
 export function ok<T>(data: T, status = 200): ApiResult<T> {
     return {ok: true, status, data}

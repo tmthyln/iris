@@ -1,10 +1,9 @@
-import {flushPromises} from '@vue/test-utils'
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
 import client from '../client.ts'
 import {useFeedItemStore} from '../stores/feeditems.ts'
 import {useFeedStore} from '../stores/feeds.ts'
 import {useDownloadStore} from '../stores/downloads.ts'
-import {err, makeFeed, makeFullItem, makeItem, ok, okPage, stubClient, mountApp} from '../testing/helpers.ts'
+import {flushPromises, err, makeFeed, makeFullItem, makeItem, ok, okPage, stubClient, mountApp} from '../testing/helpers.ts'
 import SidePanel from './SidePanel.vue'
 
 beforeEach(() => localStorage.clear())

@@ -1,10 +1,10 @@
-import {flushPromises} from '@vue/test-utils'
 import {createPinia} from 'pinia'
 import {afterEach, describe, expect, it, vi} from 'vitest'
 import client from '../client.ts'
+import {pendingItemUpdates} from '../outbox.ts'
 import {useDownloadStore} from '../stores/downloads.ts'
 import {useFeedItemStore} from '../stores/feeditems.ts'
-import {err, makeFeed, makeFullItem, makeItem, ok, stubClient, mountApp} from '../testing/helpers.ts'
+import {flushPromises, err, makeFeed, makeFullItem, makeItem, ok, stubClient, mountApp} from '../testing/helpers.ts'
 import ItemView from './ItemView.vue'
 
 afterEach(() => vi.restoreAllMocks())
@@ -118,7 +118,7 @@ describe('auto-completion of blog posts', () => {
         const {item} = setup({feedOverrides: {type: 'blog'}})
         stubClient('modifyFeedItem', err(null, 'Network unavailable'))
         await mountItem(item.guid)
-        expect(JSON.parse(localStorage.getItem('iris-pending-item-updates') ?? '{}')).toEqual({[item.guid]: {finished: true}})
+        expect(await pendingItemUpdates()).toEqual({[item.guid]: {finished: true}})
         localStorage.clear()
     })
 

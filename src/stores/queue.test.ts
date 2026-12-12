@@ -1,6 +1,7 @@
 import {createPinia, setActivePinia} from 'pinia'
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
 import client from '../client.ts'
+import {pendingQueueChanges} from '../outbox.ts'
 import {err, makeItem, ok, stubClient, stubClientPending} from '../testing/helpers.ts'
 import {useDownloadStore} from './downloads.ts'
 import {UNDO_MS, useQueueStore} from './queue.ts'
@@ -275,7 +276,7 @@ describe('undoable removal', () => {
 
 describe('offline changes', () => {
     const offline = () => err(null, 'Network unavailable')
-    const pending = () => JSON.parse(localStorage.getItem('iris-queue-pending') ?? '[]') as unknown
+    const pending = () => pendingQueueChanges()
 
     it('keeps a change the server never received, and replays changes in order before loading', async () => {
         const [a, b, c] = [makeItem(), makeItem(), makeItem()]
@@ -290,7 +291,7 @@ describe('offline changes', () => {
         await store.removeItem(a)
         await store.addItem(c)
         expect(store.items).toEqual([b, c])
-        expect(pending()).toEqual([{op: 'remove', guid: a.guid}, {op: 'add', guid: c.guid}])
+        expect(await pending()).toEqual([{op: 'remove', guid: a.guid}, {op: 'add', guid: c.guid}])
         // The second change waited behind the first instead of going out of order.
         expect(vi.mocked(client.queueFeedItem)).not.toHaveBeenCalled()
 
@@ -304,7 +305,7 @@ describe('offline changes', () => {
         expect(order).toEqual(['remove', 'add', 'get'])
         expect(store.items).toEqual([b, c])
         expect(store.loadState).toBe('loaded')
-        expect(pending()).toEqual([])
+        expect(await pending()).toEqual([])
     })
 
     it('keeps the local queue and the changes while the server stays unreachable', async () => {
@@ -319,18 +320,19 @@ describe('offline changes', () => {
         expect(vi.mocked(client.getQueue)).toHaveBeenCalledOnce()   // not fetched over the local queue
         expect(store.items).toEqual([b])
         expect(store.loadState).toBe('error')
-        expect(pending()).toEqual([{op: 'remove', guid: a.guid}])
+        expect(await pending()).toEqual([{op: 'remove', guid: a.guid}])
     })
 
     it('drops a change the server rejects', async () => {
         const a = makeItem()
+        // Stored by an earlier release, and moved into the outbox.
         localStorage.setItem('iris-queue-pending', JSON.stringify([{op: 'remove', guid: a.guid}]))
         stubClient('removeQueueItem', err(404))
         stubClient('getQueue', ok([]))
         const store = useQueueStore()
 
         await store.loadQueue()
-        expect(pending()).toEqual([])
+        expect(await pending()).toEqual([])
         expect(store.loadState).toBe('loaded')
     })
 
@@ -338,7 +340,7 @@ describe('offline changes', () => {
         stubClient('queueFeedItem', err(400))
         const store = useQueueStore()
         await store.addItem(makeItem())
-        expect(store.hasPendingChanges()).toBe(false)
+        expect(await store.hasPendingChanges()).toBe(false)
     })
 })
 

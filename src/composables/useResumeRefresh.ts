@@ -34,10 +34,10 @@ export function useResumeRefresh() {
 
     // Don't reload a working queue — that replaces the items and could disturb
     // playback. Only recover from a failed load.
+    // Both send everything waiting in the outbox, item changes included.
     function syncPending() {
-        void feedItemStore.flushPendingUpdates()
         if (queueStore.loadState === 'error') void queueStore.loadQueue() // syncs first
-        else if (queueStore.hasPendingChanges()) void queueStore.syncPending()
+        else void queueStore.syncPending()
     }
 
     function refresh() {

@@ -1,8 +1,7 @@
-import {flushPromises} from '@vue/test-utils'
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
 import client from '../client.ts'
 import {useFeedStore} from '../stores/feeds.ts'
-import {makeFeed, makeFullItem, ok, okPage, stubClient, mountApp} from '../testing/helpers.ts'
+import {flushPromises, makeFeed, makeFullItem, ok, okPage, stubClient, mountApp} from '../testing/helpers.ts'
 import SubscriptionView from './SubscriptionView.vue'
 
 beforeEach(() => sessionStorage.clear())   // showFinished / sortAscending persist there

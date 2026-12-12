@@ -1,48 +1,10 @@
 import {defineStore} from "pinia";
 import {type FeedItemPreview, type LoadingState} from "../types.ts";
-import client, {unanswered} from "../client.ts";
+import client from "../client.ts";
+import {flushOutbox, hasPendingQueueChanges, putQueueChange, type QueueChange} from "../outbox.ts";
 import {useDownloadStore} from "./downloads.ts";
-import {useFeedItemStore} from "./feeditems.ts";
 
 const STORAGE_KEY = 'iris-queue'
-// Queue changes made while the API was unreachable, oldest first, replayed in
-// order once it answers again (see syncPending).
-const PENDING_KEY = 'iris-queue-pending'
-
-type QueueChange =
-    | {op: 'add', guid: string, position?: number}
-    | {op: 'remove', guid: string}
-    | {op: 'move', guid: string, position: number}
-    | {op: 'clear', keepFirst: boolean}
-
-function loadPendingChanges(): QueueChange[] {
-    try {
-        const raw = localStorage.getItem(PENDING_KEY)
-        return raw ? JSON.parse(raw) as QueueChange[] : []
-    } catch {
-        return []
-    }
-}
-
-function savePendingChanges(changes: QueueChange[]) {
-    try {
-        if (changes.length) localStorage.setItem(PENDING_KEY, JSON.stringify(changes))
-        else localStorage.removeItem(PENDING_KEY)
-    } catch {
-        // Ignore storage errors
-    }
-}
-
-function sendChange(change: QueueChange) {
-    switch (change.op) {
-        case 'add': return client.queueFeedItem(change.guid, change.position)
-        case 'remove': return client.removeQueueItem(change.guid)
-        case 'move': return client.moveQueueItem(change.guid, change.position)
-        case 'clear': return client.clearQueue(change.keepFirst)
-    }
-}
-
-let syncing: Promise<boolean> | null = null
 
 // How long a removal from the queue list can be undone.
 export const UNDO_MS = 6000
@@ -119,8 +81,7 @@ export const useQueueStore = defineStore('queue', {
 
             // The server's queue is stale until the changes made offline
             // reach it, and would otherwise replace them; likewise the
-            // progress the items carry.
-            await useFeedItemStore().flushPendingUpdates()
+            // progress the items carry (the outbox sends those first).
             const synced = await this.syncPending()
             const result = synced ? await client.getQueue() : null
             const items = result?.ok ? result.data : null
@@ -205,46 +166,27 @@ export const useQueueStore = defineStore('queue', {
             return true
         },
         /**
-         * Send a change already made to the local queue. While earlier changes
-         * are still waiting, it waits behind them, so the server applies them
-         * in the order they were made.
+         * Send a change already made to the local queue. It is stored in the
+         * outbox first, behind any changes still waiting, so the server
+         * applies them in the order they were made; one the API never
+         * answered stays there to send later.
          */
         async applyChange(change: QueueChange) {
-            if (loadPendingChanges().length) {
-                savePendingChanges([...loadPendingChanges(), change])
-                await this.syncPending()
-                return
-            }
-            const result = await sendChange(change)
-            if (result.ok) {
-                this.adoptServerItems(result.data)
-            } else if (unanswered(result)) {
-                savePendingChanges([change])
-            }
+            await putQueueChange(change)
+            await this.syncPending()
         },
         /**
-         * Replay the changes made while the API was unreachable. Resolves to
-         * whether none are left.
+         * Send the changes waiting in the outbox, adopting the server's queue
+         * once the last queue change has reached it. Resolves to whether
+         * nothing is left to send.
          */
-        syncPending(): Promise<boolean> {
-            syncing ??= this.replayPendingChanges().finally(() => { syncing = null })
-            return syncing
+        async syncPending(): Promise<boolean> {
+            const result = await flushOutbox()
+            if (result.queueItems) this.adoptServerItems(result.queueItems)
+            return result.done
         },
-        /** One replay at a time: through syncPending. */
-        async replayPendingChanges(): Promise<boolean> {
-            let latest: FeedItemPreview[] | null = null
-            for (let change = loadPendingChanges()[0]; change; change = loadPendingChanges()[0]) {
-                const result = await sendChange(change)
-                if (unanswered(result)) return false
-                // A rejected change (the item is gone) is dropped, not retried.
-                savePendingChanges(loadPendingChanges().slice(1))
-                if (result.ok) latest = result.data
-            }
-            if (latest) this.adoptServerItems(latest)
-            return true
-        },
-        hasPendingChanges() {
-            return loadPendingChanges().length > 0
+        hasPendingChanges(): Promise<boolean> {
+            return hasPendingQueueChanges()
         },
         adoptServerItems(items: FeedItemPreview[]) {
             this.items = items

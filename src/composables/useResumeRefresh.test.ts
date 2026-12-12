@@ -1,4 +1,4 @@
-import {flushPromises, mount} from '@vue/test-utils'
+import {mount} from '@vue/test-utils'
 import {createPinia, setActivePinia} from 'pinia'
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
 import {defineComponent, h} from 'vue'
@@ -6,7 +6,7 @@ import client from '../client.ts'
 import {useFeedItemStore} from '../stores/feeditems.ts'
 import {useFeedStore} from '../stores/feeds.ts'
 import {useQueueStore} from '../stores/queue.ts'
-import {makeFeed, makeFullItem, makeItem, ok, okPage, stubClient} from '../testing/helpers.ts'
+import {flushPromises, makeFeed, makeFullItem, makeItem, ok, okPage, stubClient} from '../testing/helpers.ts'
 import {useResumeRefresh} from './useResumeRefresh.ts'
 
 let visibility: DocumentVisibilityState = 'visible'
@@ -139,7 +139,7 @@ describe('changes made offline', () => {
         expect(vi.mocked(client.modifyFeedItem)).toHaveBeenCalledExactlyOnceWith(a.guid, {finished: true, progress: 1})
         expect(vi.mocked(client.removeQueueItem)).toHaveBeenCalledExactlyOnceWith(a.guid)
         expect(vi.mocked(client.getQueue)).toHaveBeenCalledOnce()
-        expect(queueStore.hasPendingChanges()).toBe(false)
+        expect(await queueStore.hasPendingChanges()).toBe(false)
     })
 
     it('are retried every minute while the app stays open', async () => {
@@ -151,6 +151,7 @@ describe('changes made offline', () => {
 
         stubClient('modifyFeedItem', ok(undefined)).mockClear()
         await vi.advanceTimersByTimeAsync(60_000)
+        await flushPromises()
         expect(vi.mocked(client.modifyFeedItem)).toHaveBeenCalledOnce()
         expect(await feedItemStore.flushPendingUpdates()).toBe(true)
         vi.useRealTimers()

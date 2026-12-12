@@ -1,65 +1,9 @@
 import {defineStore} from "pinia";
 import type {AdjacentFeedItems, FeedItem, FeedItemPreview, FeedItemUpdate, LoadingState} from "../types.ts";
-import client, {unanswered} from '../client'
+import client from '../client'
+import {flushOutbox, pendingItemUpdates, putItemUpdate} from '../outbox.ts'
 import {prefetchImagesFromHtml} from "../htmlproc.ts";
 import {useDownloadStore} from "./downloads.ts";
-
-// Changes the API never answered (offline, or the Worker unreachable), by
-// item GUID, kept across page loads until they reach the server. PATCH sets
-// each field on its own, so the changes to one item merge: the newest value
-// of each field is the one to send.
-const PENDING_UPDATES_KEY = 'iris-pending-item-updates'
-// Before bookmarks and finished flags were kept, only positions were, here.
-const LEGACY_PENDING_PROGRESS_KEY = 'iris-pending-progress'
-
-type PendingUpdates = Record<string, FeedItemUpdate>
-
-function readKey(key: string): PendingUpdates {
-    try {
-        const raw = localStorage.getItem(key)
-        return raw ? JSON.parse(raw) as PendingUpdates : {}
-    } catch {
-        return {}
-    }
-}
-
-function loadPendingUpdates(): PendingUpdates {
-    const pending = readKey(PENDING_UPDATES_KEY)
-    for (const [guid, update] of Object.entries(readKey(LEGACY_PENDING_PROGRESS_KEY))) {
-        pending[guid] = {...update, ...pending[guid]}
-    }
-    return pending
-}
-
-function storePendingUpdates(pending: PendingUpdates) {
-    try {
-        localStorage.removeItem(LEGACY_PENDING_PROGRESS_KEY)
-        if (Object.keys(pending).length) localStorage.setItem(PENDING_UPDATES_KEY, JSON.stringify(pending))
-        else localStorage.removeItem(PENDING_UPDATES_KEY)
-    } catch {
-        // Ignore storage errors
-    }
-}
-
-function savePendingUpdate(guid: string, update: FeedItemUpdate) {
-    const pending = loadPendingUpdates()
-    storePendingUpdates({...pending, [guid]: {...pending[guid], ...update}})
-}
-
-/**
- * Forget the pending fields that `sent` has reached the server with. With
- * `onlyIfUnchanged`, a field saved again since (with another value) stays.
- */
-function settlePendingUpdate(guid: string, sent: FeedItemUpdate, onlyIfUnchanged = false) {
-    const pending = loadPendingUpdates()
-    const entry = pending[guid]
-    if (!entry) return
-    for (const key of Object.keys(sent) as (keyof FeedItemUpdate)[]) {
-        if (!onlyIfUnchanged || entry[key] === sent[key]) delete entry[key]
-    }
-    if (Object.keys(entry).length === 0) delete pending[guid]
-    storePendingUpdates(pending)
-}
 
 // The bookmarked list as last seen here, so the side panel can show it
 // offline. Without each item's full content, which can run to tens of
@@ -96,28 +40,13 @@ export const listFilters = {
 }
 
 /** Overlay the changes the server has not seen yet on items it returned. */
-function withPendingUpdates<T extends FeedItemPreview>(items: T[]): T[] {
-    const pending = loadPendingUpdates()
+async function withPendingUpdates<T extends FeedItemPreview>(items: T[]): Promise<T[]> {
+    const pending = await pendingItemUpdates()
     for (const item of items) {
         const update = pending[item.guid]
         if (update) Object.assign(item, update)
     }
     return items
-}
-
-// The flush in flight: callers (resume, list loads, the queue) share it rather
-// than each sending the same changes.
-let flushing: Promise<boolean> | null = null
-
-async function sendPendingUpdates(): Promise<boolean> {
-    for (const [guid, update] of Object.entries(loadPendingUpdates())) {
-        const result = await client.modifyFeedItem(guid, update)
-        if (unanswered(result)) return false
-        // A rejected update (the item is gone) is dropped, not retried.
-        // Keep a field saved again while this one was in flight.
-        settlePendingUpdate(guid, update, true)
-    }
-    return true
 }
 
 export const useFeedItemStore = defineStore('feeditems', {
@@ -164,7 +93,7 @@ export const useFeedItemStore = defineStore('feeditems', {
                 const result = await client.getFeedItem(guid)
                 const data = result.ok ? result.data : null
                 // The server has not seen the changes still waiting to be sent.
-                if (data) Object.assign(data, loadPendingUpdates()[guid])
+                if (data) Object.assign(data, (await pendingItemUpdates())[guid])
                 // An offline copy is used, but fetched again next time.
                 if (data && !(result.ok && result.fromCache)) this.fullCache[guid] = data
                 delete this.inflightFull[guid]
@@ -235,25 +164,25 @@ export const useFeedItemStore = defineStore('feeditems', {
             await this.applyUpdate(feedItem, update)
         },
         /**
-         * Send a change to an item and apply it here. A change the API never
-         * answered (offline, or the Worker unreachable) is applied too, and
-         * kept to send once it answers again (flushPendingUpdates), so what
-         * was played, finished or bookmarked offline is neither lost nor
-         * overwritten by the server's old copy. Resolves to whether the change
-         * was applied: not when the server rejected it.
+         * Apply a change to an item here at once, and send it. The change is
+         * stored in the outbox before it is sent, and one the API never
+         * answered (offline, the Worker unreachable, the session expired)
+         * stays there to send later, so what was played, finished or
+         * bookmarked offline is neither lost nor overwritten by the server's
+         * old copy. A change the server rejects is rolled back. Resolves to
+         * whether the change stands.
          */
         async applyUpdate(feedItem: FeedItemPreview, update: FeedItemUpdate): Promise<boolean> {
-            const result = await client.modifyFeedItem(feedItem.guid, update)
-            if (result.ok) {
-                // Supersedes the same fields changed earlier while offline.
-                settlePendingUpdate(feedItem.guid, update)
-            } else if (unanswered(result)) {
-                savePendingUpdate(feedItem.guid, update)
-            } else {
-                return false
+            const previous: FeedItemUpdate = {}
+            for (const key of Object.keys(update) as (keyof FeedItemUpdate)[]) {
+                Object.assign(previous, {[key]: feedItem[key]})
             }
             this.updateCopies(feedItem, update)
-            return true
+            await putItemUpdate(feedItem.guid, update)
+            const result = await flushOutbox()
+            if (!result.rejectedItems.has(feedItem.guid)) return true
+            this.updateCopies(feedItem, previous)
+            return false
         },
         /**
          * Apply a change to the item and to every copy of it this app keeps:
@@ -272,16 +201,11 @@ export const useFeedItemStore = defineStore('feeditems', {
             void useDownloadStore().updateItem(feedItem.guid, patch)
         },
         /**
-         * Send the changes saved while the API was unreachable. Resolves to
-         * whether nothing is left to send.
+         * Send the changes waiting in the outbox (queue operations included).
+         * Resolves to whether nothing is left to send.
          */
-        flushPendingUpdates(): Promise<boolean> {
-            flushing ??= sendPendingUpdates().finally(() => { flushing = null })
-            return flushing
-        },
-        /** Whether changes made offline are still waiting for the API. */
-        hasPendingUpdates() {
-            return Object.keys(loadPendingUpdates()).length > 0
+        async flushPendingUpdates(): Promise<boolean> {
+            return (await flushOutbox()).done
         },
         async loadBookmarkedItems() {
             if (this.bookmarkedLoadState === 'loading') return
@@ -302,7 +226,7 @@ export const useFeedItemStore = defineStore('feeditems', {
             // Bookmarks made or removed offline change what belongs in the list.
             await this.flushPendingUpdates()
             const result = await client.getFeedItems({bookmarked: true, limit: PAGE_SIZE})
-            const data = result.ok ? withPendingUpdates(result.data.items) : null
+            const data = result.ok ? await withPendingUpdates(result.data.items) : null
             if (data) {
                 this.bookmarkedFromCache = result.ok && !!result.fromCache
                 this.bookmarked.length = 0
@@ -331,7 +255,7 @@ export const useFeedItemStore = defineStore('feeditems', {
             // The page after the last item of the previous one, whatever
             // was bookmarked or unbookmarked since.
             const result = await client.getFeedItems({bookmarked: true, limit: PAGE_SIZE, cursor: this.bookmarkedCursor})
-            const data = result.ok ? withPendingUpdates(result.data.items) : null
+            const data = result.ok ? await withPendingUpdates(result.data.items) : null
 
             if (data) {
                 this.bookmarked.push(...data
@@ -367,7 +291,7 @@ export const useFeedItemStore = defineStore('feeditems', {
             const result = await client.getFeedItems({limit: PAGE_SIZE})
             // Offline, the server's copy (the service worker's) may still
             // list items finished here since.
-            const data = result.ok ? withPendingUpdates(result.data.items) : null
+            const data = result.ok ? await withPendingUpdates(result.data.items) : null
 
             if (data) {
                 this.recentFromCache = result.ok && !!result.fromCache
@@ -412,7 +336,7 @@ export const useFeedItemStore = defineStore('feeditems', {
             // The page after the last item of the previous one: items
             // finished or added since don't shift it.
             const result = await client.getFeedItems({limit: PAGE_SIZE, cursor: this.recentCursor})
-            const data = result.ok ? withPendingUpdates(result.data.items) : null
+            const data = result.ok ? await withPendingUpdates(result.data.items) : null
 
             if (data) {
                 this.recent.push(...data

@@ -1,10 +1,9 @@
-import {flushPromises} from '@vue/test-utils'
 import {createPinia, setActivePinia} from 'pinia'
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
 import client from '../client.ts'
 import {useDownloadStore} from '../stores/downloads.ts'
 import {UNDO_MS, useQueueStore} from '../stores/queue.ts'
-import {makeItem, ok, stubClient, mountApp} from '../testing/helpers.ts'
+import {flushPromises, makeItem, ok, stubClient, mountApp} from '../testing/helpers.ts'
 import {flush} from '../telemetry.ts'
 import type {ClientLogEvent} from '../types.ts'
 import AudioPlayer from './AudioPlayer.vue'
@@ -464,6 +463,7 @@ describe('full player', () => {
 
         await slider.trigger('change')
         expect(audio.currentTime).toBe(150)
+        await flushPromises()
         expect(modifyFeedItem).toHaveBeenCalledOnce()
     })
 

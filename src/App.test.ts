@@ -1,9 +1,8 @@
-import {flushPromises} from '@vue/test-utils'
 import {IDBFactory} from 'fake-indexeddb'
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
 import client from './client.ts'
 import {useFeedStore} from './stores/feeds.ts'
-import {err, makeFeed, makeItem, ok, okPage, stubClient, mountApp} from './testing/helpers.ts'
+import {flushPromises, err, makeFeed, makeItem, ok, okPage, stubClient, mountApp} from './testing/helpers.ts'
 import App from './App.vue'
 
 beforeEach(() => {

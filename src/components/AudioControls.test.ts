@@ -1,4 +1,4 @@
-import {flushPromises, type VueWrapper} from '@vue/test-utils'
+import {type VueWrapper} from '@vue/test-utils'
 import {afterEach, describe, expect, it, vi} from 'vitest'
 import {reactive} from 'vue'
 import client from '../client.ts'
@@ -6,7 +6,7 @@ import {useDownloadStore} from '../stores/downloads.ts'
 import {useFeedStore} from '../stores/feeds.ts'
 import {useQueueStore} from '../stores/queue.ts'
 import {useTranscriptStore} from '../stores/transcripts.ts'
-import {err, makeFeed, makeItem, makeTranscript, ok, stubClient, mountApp} from '../testing/helpers.ts'
+import {flushPromises, err, makeFeed, makeItem, makeTranscript, ok, stubClient, mountApp} from '../testing/helpers.ts'
 import AudioControls from './AudioControls.vue'
 
 afterEach(() => vi.restoreAllMocks())

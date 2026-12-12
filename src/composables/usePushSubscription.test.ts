@@ -1,8 +1,8 @@
-import {flushPromises, mount} from '@vue/test-utils'
+import {mount} from '@vue/test-utils'
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
 import {defineComponent, h} from 'vue'
 import client from '../client.ts'
-import {err, makeSubscription, ok, stubBrowserPush, stubClient} from '../testing/helpers.ts'
+import {flushPromises, err, makeSubscription, ok, stubBrowserPush, stubClient} from '../testing/helpers.ts'
 import {usePushSubscription} from './usePushSubscription.ts'
 
 // 'AQID' is base64url for the bytes [1, 2, 3].

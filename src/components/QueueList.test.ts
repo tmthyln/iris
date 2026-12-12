@@ -1,9 +1,8 @@
-import {flushPromises} from '@vue/test-utils'
 import {createPinia, setActivePinia} from 'pinia'
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
 import client from '../client.ts'
 import {UNDO_MS, useQueueStore} from '../stores/queue.ts'
-import {makeItem, mountApp, ok} from '../testing/helpers.ts'
+import {flushPromises, makeItem, mountApp, ok} from '../testing/helpers.ts'
 import QueueList from './QueueList.vue'
 
 const ROW_HEIGHT = 50

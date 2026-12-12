@@ -469,7 +469,7 @@ Each step ships on its own and leaves the app working.
    `{items, next_cursor}` on the list endpoints (keep `offset` for old
    clients); `feed_item.updated_at`, bumped only on real changes, returned by
    reads and the PATCH. Fixes the tie bug on its own.
-2. **Foundations**: item store (previews + on-demand content) + IndexedDB
+2. **Foundations** (outbox done: `src/outbox.ts`, `src/irisDb.ts`): item store (previews + on-demand content) + IndexedDB
    persistence + outbox (write-ahead, Web Locks) + session module, behind the
    existing store APIs (`feeditems.ts` delegates to them). Re-login stops
    interrupting playback here.

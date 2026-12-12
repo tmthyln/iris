@@ -1,7 +1,7 @@
-import {flushPromises, type VueWrapper} from '@vue/test-utils'
+import {type VueWrapper} from '@vue/test-utils'
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
 import client from '../client.ts'
-import {makeItem, ok, stubClient, mountApp} from '../testing/helpers.ts'
+import {flushPromises, makeItem, ok, stubClient, mountApp} from '../testing/helpers.ts'
 import NavBar from './NavBar.vue'
 
 beforeEach(() => {

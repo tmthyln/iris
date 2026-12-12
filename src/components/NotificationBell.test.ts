@@ -1,8 +1,7 @@
-import {flushPromises} from '@vue/test-utils'
 import {afterEach, describe, expect, it, vi} from 'vitest'
 import client from '../client.ts'
 import {useNotificationStore} from '../stores/notifications.ts'
-import {makeNotification, makeSubscription, ok, stubBrowserPush, stubClient, mountApp} from '../testing/helpers.ts'
+import {flushPromises, makeNotification, makeSubscription, ok, stubBrowserPush, stubClient, mountApp} from '../testing/helpers.ts'
 import NotificationBell from './NotificationBell.vue'
 
 afterEach(() => {
