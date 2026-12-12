@@ -44,7 +44,7 @@ export function useResumeRefresh() {
         syncPending()
         void feedStore.refreshIfStale(STALE_MS)
         void feedItemStore.refreshRecentIfStale(STALE_MS)
-        if (feedItemStore.bookmarkedLoadState === 'error') void feedItemStore.loadBookmarkedItems()
+        if (feedItemStore.bookmarkedLoadState === 'error' || feedItemStore.bookmarkedFromCache) void feedItemStore.loadBookmarkedItems()
     }
 
     const visibility = useDocumentVisibility()

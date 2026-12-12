@@ -31,6 +31,8 @@ export const useFeedStore = defineStore('feeds', {
         feeds: [] as Feed[],
         feedsLoadState: 'unloaded' as LoadingState,
         feedsLoadedAt: null as number | null,
+        /** The list is the service worker's offline copy. */
+        feedsFromCache: false,
         feedLoadedCallbacks: [] as FeedLoadedCallback[],
     }),
     getters: {
@@ -84,10 +86,13 @@ export const useFeedStore = defineStore('feeds', {
             if (data) {
                 this.feeds.length = 0;
                 this.feeds.push(...data);
-                saveFeedsToStorage(data)
+                // An offline copy is no newer than the saved list, and counts
+                // as stale, to be replaced on resume or reconnect.
+                this.feedsFromCache = result.ok && !!result.fromCache
+                if (!this.feedsFromCache) saveFeedsToStorage(data)
 
                 this.feedsLoadState = 'loaded'
-                this.feedsLoadedAt = Date.now()
+                this.feedsLoadedAt = this.feedsFromCache ? null : Date.now()
 
                 this.feedLoadedCallbacks.forEach(callback => callback())
                 this.feedLoadedCallbacks.length = 0;

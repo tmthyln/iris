@@ -78,6 +78,24 @@ describe('the saved feed list', () => {
     })
 })
 
+describe('an offline copy from the service worker', () => {
+    it('is shown but neither saved nor counted as fresh', async () => {
+        const saved = [makeFeed()]
+        localStorage.setItem('iris-feeds', JSON.stringify(saved))
+        const store = useFeedStore()
+        stubClient('getFeeds', {ok: true, status: 200, data: [makeFeed()], fromCache: true})
+        await store.loadFeeds()
+        expect(store.feedsLoadState).toBe('loaded')
+        expect(store.feedsFromCache).toBe(true)
+        expect(JSON.parse(localStorage.getItem('iris-feeds') ?? '[]')).toEqual(saved)
+
+        const live = stubClient('getFeeds', ok([])).mockClear()
+        await store.refreshIfStale(60_000)
+        expect(live).toHaveBeenCalledOnce()
+        expect(store.feedsFromCache).toBe(false)
+    })
+})
+
 describe('refreshIfStale', () => {
     it('leaves freshly loaded feeds alone', async () => {
         stubClient('getFeeds', ok([makeFeed()]))

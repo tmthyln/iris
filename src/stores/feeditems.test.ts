@@ -130,7 +130,7 @@ describe('completion', () => {
         expect(vi.mocked(client.modifyFeedItem)).toHaveBeenCalledExactlyOnceWith(item.guid, {finished: true})
         expect(item.finished).toBe(true)
         expect(store.cache[item.guid].finished).toBe(true)
-        expect(store.recent).not.toContain(item.guid)
+        expect(store.recentItems).toEqual([])
     })
 
     it('markItemAsComplete clamps an explicit progress to 1', async () => {
@@ -181,7 +181,7 @@ describe('updateItemProgress', () => {
         expect(vi.mocked(client.modifyFeedItem)).toHaveBeenCalledExactlyOnceWith(item.guid, {finished: true, progress: 1})
         expect(item.finished).toBe(true)
         expect(item.progress).toBe(1)
-        expect(store.recent).not.toContain(item.guid)
+        expect(store.recentItems).toEqual([])
     })
 
     it('leaves everything untouched when the server rejects', async () => {
@@ -202,13 +202,14 @@ describe('progress saved offline', () => {
         stubClient('modifyFeedItem', err(null, 'Network unavailable'))
         const store = useFeedItemStore()
         const item = makeItem({progress: 0.2})
+        store.cache[item.guid] = item
         store.recent.push(item.guid)
 
         await store.updateItemProgress(item, 0.5)
         await store.updateItemProgress(item, 1)
         expect(item.progress).toBe(1)
         expect(item.finished).toBe(true)
-        expect(store.recent).not.toContain(item.guid)
+        expect(store.recentItems).toEqual([])
         expect(pending()).toEqual({[item.guid]: {finished: true, progress: 1}})
     })
 
@@ -248,6 +249,7 @@ describe('finished and bookmarks changed offline', () => {
         offline()
         const store = useFeedItemStore()
         const item = makeItem()
+        store.cache[item.guid] = item
         store.recent.push(item.guid)
 
         await store.bookmarkItem(item)
@@ -255,7 +257,7 @@ describe('finished and bookmarks changed offline', () => {
         await store.markItemAsComplete(item)
         expect(item).toMatchObject({bookmarked: true, finished: true, progress: 0.4})
         expect(store.bookmarked).toContain(item.guid)
-        expect(store.recent).not.toContain(item.guid)
+        expect(store.recentItems).toEqual([])
         expect(pending()).toEqual({[item.guid]: {bookmarked: true, finished: true, progress: 0.4}})
 
         await store.unbookmarkItem(item)
@@ -555,13 +557,110 @@ describe('recent list loading', () => {
 describe('list getters', () => {
     it('skip guids missing from the cache instead of yielding undefined', () => {
         const store = useFeedItemStore()
-        const item = makeItem()
+        const item = makeItem({bookmarked: true})
         store.cache[item.guid] = item
         store.recent = ['missing', item.guid]
         store.bookmarked = [item.guid, 'missing']
 
         expect(store.recentItems).toEqual([item])
         expect(store.bookmarkedItems).toEqual([item])
+    })
+})
+
+describe('list membership', () => {
+    beforeEach(() => localStorage.clear())
+
+    it('brings a recent item back when it is marked unread again', async () => {
+        stubClient('modifyFeedItem', ok(undefined))
+        const store = useFeedItemStore()
+        const item = makeItem()
+        store.cache[item.guid] = item
+        store.recent.push(item.guid)
+
+        await store.markItemAsComplete(item)
+        expect(store.recentItems).toEqual([])
+        await store.markItemAsIncomplete(item)
+        expect(store.recentItems).toEqual([item])
+    })
+
+    it('drops an unbookmarked item from the bookmarked list', () => {
+        const store = useFeedItemStore()
+        const item = makeItem({bookmarked: true})
+        store.cache[item.guid] = item
+        store.bookmarked.push(item.guid)
+
+        store.updateCopies(item, {bookmarked: false})
+        expect(store.bookmarkedItems).toEqual([])
+    })
+
+    it('pages the recent list from the number of unread items shown', async () => {
+        const items = Array.from({length: 20}, () => makeFullItem())
+        stubClient('getFeedItems', ok(items))
+        const store = useFeedItemStore()
+        await store.reloadRecentItems()
+        stubClient('modifyFeedItem', ok(undefined))
+        await store.markItemAsComplete(store.recentItems[0])
+        await store.markItemAsComplete(store.recentItems[0])
+
+        const more = stubClient('getFeedItems', ok([])).mockClear()
+        await store.loadMoreRecentItems()
+        expect(more).toHaveBeenCalledExactlyOnceWith({limit: 20, offset: 18})
+    })
+
+    it('hides items finished offline from a list the server sends back', async () => {
+        const [read, unread] = [makeFullItem(), makeFullItem()]
+        stubClient('modifyFeedItem', err(null, 'Network unavailable'))
+        const store = useFeedItemStore()
+        await store.markItemAsComplete(read)
+
+        // Still unread on the server (or in the service worker's copy).
+        stubClient('getFeedItems', ok([{...read}, unread]))
+        await store.reloadRecentItems()
+        expect(store.recentItems.map(i => i.guid)).toEqual([unread.guid])
+    })
+})
+
+describe('offline copies from the service worker', () => {
+    beforeEach(() => localStorage.clear())
+
+    const cached = <T>(data: T) => ({ok: true as const, status: 200, data, fromCache: true as const})
+
+    it('marks the recent list as an offline copy, stale until a live load', async () => {
+        const store = useFeedItemStore()
+        stubClient('getFeedItems', cached([makeFullItem()]))
+        await store.reloadRecentItems()
+        expect(store.recentFromCache).toBe(true)
+        expect(store.recentLoadedAt).toBeNull()
+
+        const live = stubClient('getFeedItems', ok([makeFullItem()])).mockClear()
+        await store.refreshRecentIfStale(60_000)
+        expect(live).toHaveBeenCalledOnce()
+        expect(store.recentFromCache).toBe(false)
+        expect(store.recentLoadedAt).not.toBeNull()
+    })
+
+    it('loads the bookmarked list again over an offline copy', async () => {
+        const store = useFeedItemStore()
+        stubClient('getFeedItems', cached([makeFullItem({bookmarked: true})]))
+        await store.loadBookmarkedItems()
+        expect(store.bookmarkedFromCache).toBe(true)
+
+        const live = stubClient('getFeedItems', ok([])).mockClear()
+        await store.loadBookmarkedItems()
+        expect(live).toHaveBeenCalledOnce()
+        expect(store.bookmarkedFromCache).toBe(false)
+        await store.loadBookmarkedItems()
+        expect(live).toHaveBeenCalledOnce()
+    })
+
+    it('shows an offline copy of an item without keeping it', async () => {
+        const item = makeFullItem()
+        const store = useFeedItemStore()
+        const get = stubClient('getFeedItem', cached(item))
+        expect(await store.loadFullItem(item.guid)).toEqual(item)
+        await store.loadFullItem(item.guid)
+        expect(get).toHaveBeenCalledTimes(2)
+        expect(store.fullCache[item.guid]).toBeUndefined()
     })
 })
 

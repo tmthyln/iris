@@ -10,7 +10,6 @@ import {type AdjacentFeedItems, type FeedItem} from "../types.ts";
 import {safeLinkUrl, sanitizeHTML, useUnescapedHTML} from "../htmlproc.ts";
 import AudioControls from "./AudioControls.vue";
 import TranscriptView from "./TranscriptView.vue";
-import client from '../client'
 
 const props = defineProps<{
     guid: string,
@@ -57,11 +56,12 @@ async function fetchFeedItem() {
         fetchedItem.value = data;
         isFetchingItem.value = false
 
+        // Opening a post reads it. Through the store, so it leaves the
+        // unread list at once and is kept to send if the API can't be reached.
         await feedStore.afterFeedsLoaded(async () => {
             const itemFeed = feedStore.getFeedById(data.source_feed)
             if (itemFeed?.type === 'blog' && !data.finished && fetchedItem.value) {
-                await client.modifyFeedItem(data.guid, { finished: true })
-                fetchedItem.value.finished = true
+                await feedItemStore.markItemAsComplete(fetchedItem.value)
             }
         })
     } else {

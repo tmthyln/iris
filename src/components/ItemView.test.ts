@@ -1,4 +1,5 @@
 import {flushPromises} from '@vue/test-utils'
+import {createPinia} from 'pinia'
 import {afterEach, describe, expect, it, vi} from 'vitest'
 import client from '../client.ts'
 import {useDownloadStore} from '../stores/downloads.ts'
@@ -96,6 +97,29 @@ describe('auto-completion of blog posts', () => {
         stubClient('modifyFeedItem', ok(undefined))
         await mountItem(item.guid)
         expect(vi.mocked(client.modifyFeedItem)).toHaveBeenCalledExactlyOnceWith(item.guid, {finished: true})
+    })
+
+    it('takes the opened post off the unread list at once', async () => {
+        const {item} = setup({feedOverrides: {type: 'blog'}})
+        stubClient('modifyFeedItem', ok(undefined))
+        const pinia = createPinia()
+        const store = useFeedItemStore(pinia)
+        store.cache[item.guid] = makeItem({guid: item.guid, source_feed: item.source_feed})
+        store.recent.push(item.guid)
+        expect(store.recentItems).toHaveLength(1)
+
+        await mountApp(ItemView, {props: {guid: item.guid}}, {pinia})
+        await flushPromises()
+        expect(store.recentItems).toEqual([])
+    })
+
+    it('keeps the read mark to send later when the API cannot be reached', async () => {
+        localStorage.clear()
+        const {item} = setup({feedOverrides: {type: 'blog'}})
+        stubClient('modifyFeedItem', err(null, 'Network unavailable'))
+        await mountItem(item.guid)
+        expect(JSON.parse(localStorage.getItem('iris-pending-item-updates') ?? '{}')).toEqual({[item.guid]: {finished: true}})
+        localStorage.clear()
     })
 
     it('leaves podcast episodes and finished posts alone', async () => {

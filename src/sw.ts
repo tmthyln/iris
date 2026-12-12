@@ -1,6 +1,18 @@
 /// <reference lib="webworker" />
 import {createHandlerBoundToURL, precacheAndRoute} from 'workbox-precaching'
 import {NavigationRoute, registerRoute} from 'workbox-routing'
+import {NetworkFirst} from 'workbox-strategies'
+import {ExpirationPlugin} from 'workbox-expiration'
+import {CacheableResponsePlugin} from 'workbox-cacheable-response'
+import type {WorkboxPlugin} from 'workbox-core'
+import {
+    API_CACHE_NAME,
+    FROM_CACHE_HEADER,
+    isCacheableApiPath,
+    itemGuidFromPath,
+    listChangingFields,
+    patchItemsInJson,
+} from './apiCache'
 
 declare const self: ServiceWorkerGlobalScope
 
@@ -25,6 +37,88 @@ precacheAndRoute(self.__WB_MANIFEST)
 registerRoute(new NavigationRoute(createHandlerBoundToURL('index.html'), {
     denylist: [/^\/api\//, /^\/cdn-cgi\//, /[?&]reauth=/],
 }))
+
+// Feed and item reads, kept for offline use: the network answers whenever it
+// can, and the last copy only when it fails or is slow. Only 200s are kept,
+// so an Access 401 or login redirect (an opaqueredirect, client.ts) always
+// reaches the page, and nothing else is cached: not the queue (its store keeps
+// its own offline state), media, or any non-GET.
+const markFromCache: WorkboxPlugin = {
+    cachedResponseWillBeUsed: async ({cachedResponse}) => {
+        if (!cachedResponse) return null
+        const headers = new Headers(cachedResponse.headers)
+        headers.set(FROM_CACHE_HEADER, cachedResponse.headers.get('Date') ?? '')
+        return new Response(await cachedResponse.blob(), {
+            status: cachedResponse.status,
+            statusText: cachedResponse.statusText,
+            headers,
+        })
+    },
+}
+
+registerRoute(
+    ({url, sameOrigin}) => sameOrigin && isCacheableApiPath(url.pathname),
+    new NetworkFirst({
+        cacheName: API_CACHE_NAME,
+        // Well inside client.ts's own 10 s timeout, so a dead connection that
+        // the browser still calls online gets the saved copy, not an error.
+        networkTimeoutSeconds: 4,
+        // Requests carry per-call ids; responses don't vary on them.
+        matchOptions: {ignoreVary: true},
+        plugins: [
+            new CacheableResponsePlugin({statuses: [200]}),
+            new ExpirationPlugin({maxEntries: 300, maxAgeSeconds: 30 * 24 * 60 * 60, purgeOnQuotaError: true}),
+            markFromCache,
+        ],
+    }),
+)
+
+/**
+ * Apply an item change that reached the server to the saved copies of the
+ * item, so that offline a list doesn't bring back an item finished or
+ * unbookmarked since it was saved.
+ */
+async function patchCachedItems(guid: string, patch: Record<string, unknown>) {
+    const cache = await caches.open(API_CACHE_NAME)
+    for (const request of await cache.keys()) {
+        const cached = await cache.match(request, {ignoreVary: true})
+        if (!cached) continue
+        let json: unknown
+        try {
+            json = await cached.clone().json()
+        } catch {
+            continue
+        }
+        if (!patchItemsInJson(json, guid, patch)) continue
+        const headers = new Headers(cached.headers)
+        headers.delete('Content-Length')
+        await cache.put(request, new Response(JSON.stringify(json), {
+            status: cached.status,
+            statusText: cached.statusText,
+            headers,
+        }))
+    }
+}
+
+// Item changes pass straight through; one that changes which lists the item
+// belongs in (finished, bookmarked) is then applied to the saved copies.
+// Position-only updates, sent every few seconds during playback, are not.
+registerRoute(
+    ({url, sameOrigin}) => sameOrigin && itemGuidFromPath(url.pathname) !== null,
+    async ({request, url, event}) => {
+        const body = await request.clone().json().catch(() => null) as unknown
+        const response = await fetch(request)
+        const guid = itemGuidFromPath(url.pathname)
+        const patch = listChangingFields(body)
+        if (response.ok && guid !== null && patch) {
+            event.waitUntil(patchCachedItems(guid, patch).catch(err =>
+                console.error('Failed to update the offline copies of an item', err),
+            ))
+        }
+        return response
+    },
+    'PATCH',
+)
 
 // Makes Cloudflare Access answer an expired session with 401 instead of a
 // cross-origin redirect to its login page (see client.ts).

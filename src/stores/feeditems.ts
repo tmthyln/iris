@@ -81,6 +81,28 @@ function loadSavedBookmarks(): FeedItemPreview[] {
     }
 }
 
+/**
+ * Which items each list shows, applied to the items as they are now: a list
+ * holds the GUIDs the server returned, and an item leaves (or rejoins) it as
+ * soon as a change here (finishing it, opening a blog post, unbookmarking)
+ * makes it stop (or start again) matching, without waiting for a reload.
+ */
+export const listFilters = {
+    /** The home page: unread items. */
+    recent: (item: FeedItemPreview) => !item.finished,
+    bookmarked: (item: FeedItemPreview) => item.bookmarked,
+}
+
+/** Overlay the changes the server has not seen yet on items it returned. */
+function withPendingUpdates<T extends FeedItemPreview>(items: T[]): T[] {
+    const pending = loadPendingUpdates()
+    for (const item of items) {
+        const update = pending[item.guid]
+        if (update) Object.assign(item, update)
+    }
+    return items
+}
+
 // The flush in flight: callers (resume, list loads, the queue) share it rather
 // than each sending the same changes.
 let flushing: Promise<boolean> | null = null
@@ -107,21 +129,25 @@ export const useFeedItemStore = defineStore('feeditems', {
         bookmarked: [] as string[],
         bookmarkedLoadState: 'unloaded' as LoadingState,
         bookmarkedHasMore: true,
+        /** The list on screen is the service worker's offline copy. */
+        bookmarkedFromCache: false,
 
         recent: [] as string[],
         recentLoadState: 'unloaded' as LoadingState,
         recentLoadedAt: null as number | null,
         recentHasMore: true,
+        /** The list on screen is the service worker's offline copy. */
+        recentFromCache: false,
     }),
     getters: {
         bookmarkedItems: (state) =>
             state.bookmarked
                 .map(guid => state.cache[guid])
-                .filter(item => item !== undefined),
+                .filter(item => item !== undefined && listFilters.bookmarked(item)),
         recentItems: (state) =>
             state.recent
                 .map(guid => state.cache[guid])
-                .filter(item => item !== undefined),
+                .filter(item => item !== undefined && listFilters.recent(item)),
     },
     actions: {
         async loadFullItem(guid: string): Promise<FeedItem | null> {
@@ -133,7 +159,9 @@ export const useFeedItemStore = defineStore('feeditems', {
                 const result = await client.getFeedItem(guid)
                 const data = result.ok ? result.data : null
                 // The server has not seen the changes still waiting to be sent.
-                if (data) this.fullCache[guid] = Object.assign(data, loadPendingUpdates()[guid])
+                if (data) Object.assign(data, loadPendingUpdates()[guid])
+                // An offline copy is used, but fetched again next time.
+                if (data && !(result.ok && result.fromCache)) this.fullCache[guid] = data
                 delete this.inflightFull[guid]
                 return data
             })()
@@ -148,7 +176,7 @@ export const useFeedItemStore = defineStore('feeditems', {
             const promise = (async () => {
                 const result = await client.getAdjacentFeedItems(guid)
                 const data = result.ok ? result.data : null
-                if (data) this.adjacentCache[guid] = data
+                if (data && !(result.ok && result.fromCache)) this.adjacentCache[guid] = data
                 delete this.inflightAdjacent[guid]
                 return data
             })()
@@ -189,9 +217,8 @@ export const useFeedItemStore = defineStore('feeditems', {
         async markItemAsComplete(feedItem: FeedItemPreview, progress: number | null = null) {
             const effectiveProgress = progress ? Math.min(1, progress) : null
             const update = effectiveProgress ? {finished: true, progress: effectiveProgress} : {finished: true}
-            if (await this.applyUpdate(feedItem, update)) {
-                this.dropFromRecent(feedItem.guid)
-            }
+            // Leaves the recent list through listFilters.
+            await this.applyUpdate(feedItem, update)
         },
         async markItemAsIncomplete(feedItem: FeedItemPreview) {
             await this.applyUpdate(feedItem, {finished: false})
@@ -200,9 +227,7 @@ export const useFeedItemStore = defineStore('feeditems', {
             const effectiveProgress = Math.min(1, progress)
             const finished = effectiveProgress >= 1
             const update = finished ? {finished: true, progress: effectiveProgress} : {progress: effectiveProgress}
-            if (await this.applyUpdate(feedItem, update) && finished) {
-                this.dropFromRecent(feedItem.guid)
-            }
+            await this.applyUpdate(feedItem, update)
         },
         /**
          * Send a change to an item and apply it here. A change the API never
@@ -225,23 +250,20 @@ export const useFeedItemStore = defineStore('feeditems', {
             this.updateCopies(feedItem, update)
             return true
         },
-        dropFromRecent(guid: string) {
-            const index = this.recent.indexOf(guid)
-            if (index >= 0) {
-                this.recent.splice(index, 1)
-            }
-        },
         /**
          * Apply a change to the item and to every copy of it this app keeps:
          * the list caches and the one stored with its download (which, unlike
          * the others, outlives the page and is what offline pages show).
          */
         updateCopies(feedItem: FeedItemPreview, patch: FeedItemUpdate) {
-            Object.assign(feedItem, patch)
+            // Through the store's (reactive) copies first: when feedItem is
+            // the same object unwrapped, changing it first would leave the
+            // store nothing to change, and the lists would not update.
             const cached = this.cache[feedItem.guid]
             if (cached) Object.assign(cached, patch)
             const cachedFull = this.fullCache[feedItem.guid]
             if (cachedFull) Object.assign(cachedFull, patch)
+            Object.assign(feedItem, patch)
             void useDownloadStore().updateItem(feedItem.guid, patch)
         },
         /**
@@ -257,9 +279,9 @@ export const useFeedItemStore = defineStore('feeditems', {
             return Object.keys(loadPendingUpdates()).length > 0
         },
         async loadBookmarkedItems() {
-            if (this.bookmarkedLoadState === 'loading' || this.bookmarkedLoadState === 'loaded') {
-                return
-            }
+            if (this.bookmarkedLoadState === 'loading') return
+            // An offline copy is replaced once the API answers.
+            if (this.bookmarkedLoadState === 'loaded' && !this.bookmarkedFromCache) return
 
             this.bookmarkedLoadState = 'loading'
 
@@ -275,8 +297,9 @@ export const useFeedItemStore = defineStore('feeditems', {
             // Bookmarks made or removed offline change what belongs in the list.
             await this.flushPendingUpdates()
             const result = await client.getFeedItems({bookmarked: true, limit: 20})
-            const data = result.ok ? result.data : null
+            const data = result.ok ? withPendingUpdates(result.data) : null
             if (data) {
+                this.bookmarkedFromCache = result.ok && !!result.fromCache
                 this.bookmarked.length = 0
                 this.bookmarked.push(...data
                     .map(item => {
@@ -303,7 +326,7 @@ export const useFeedItemStore = defineStore('feeditems', {
             // server's offsets by one: duplicates are skipped below, and an
             // item skipped over shows on the next full load.
             const result = await client.getFeedItems({bookmarked: true, limit: 20, offset: this.bookmarked.length})
-            const data = result.ok ? result.data : null
+            const data = result.ok ? withPendingUpdates(result.data) : null
 
             if (data) {
                 this.bookmarked.push(...data
@@ -336,9 +359,12 @@ export const useFeedItemStore = defineStore('feeditems', {
             // Items finished offline leave the list.
             await this.flushPendingUpdates()
             const result = await client.getFeedItems({limit: 20})
-            const data = result.ok ? result.data : null
+            // Offline, the server's copy (the service worker's) may still
+            // list items finished here since.
+            const data = result.ok ? withPendingUpdates(result.data) : null
 
             if (data) {
+                this.recentFromCache = result.ok && !!result.fromCache
                 this.recent.length = 0
                 this.recent.push(...data
                     .map((item=> {
@@ -349,7 +375,9 @@ export const useFeedItemStore = defineStore('feeditems', {
 
                 this.recentHasMore = data.length >= 20
                 this.recentLoadState = 'loaded'
-                this.recentLoadedAt = Date.now()
+                // An offline copy counts as stale, to be replaced on resume
+                // or reconnect.
+                this.recentLoadedAt = this.recentFromCache ? null : Date.now()
             } else {
                 // Keep whatever was on screen; the state records the failure.
                 this.recentLoadState = 'error'
@@ -374,8 +402,10 @@ export const useFeedItemStore = defineStore('feeditems', {
 
             this.recentLoadState = 'loading'
 
-            const result = await client.getFeedItems({limit: 20, offset: this.recent.length})
-            const data = result.ok ? result.data : null
+            // The server's offset counts unread items only, as the list on
+            // screen does: items finished since the last page have left both.
+            const result = await client.getFeedItems({limit: 20, offset: this.recentItems.length})
+            const data = result.ok ? withPendingUpdates(result.data) : null
 
             if (data) {
                 this.recent.push(...data
