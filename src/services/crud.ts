@@ -2,6 +2,7 @@ import type {D1Database} from "@cloudflare/workers-types";
 import {type RawFeed, type RawFeedFile, type RawFeedItem, type RawFeedSource, type RawTranscript, ServerFeed, ServerFeedFile, ServerFeedItem, ServerFeedSource, ServerNotification, ServerPushSubscription, ServerTranscript, type RawNotification, type RawPushSubscription, type NotificationType, type ClientNotification, type TranscriptStatus} from "./models";
 import {type ChannelData, type ChannelItemData, computeFeedItemContentHash, sha256Encode} from "./utils/files";
 import {type FetchSuccessFileResult} from "./types";
+import {type ItemCursor, keyset, type SortOrder, toPage} from "./utils/cursor";
 
 export async function getAdjacentFeedItems(db: D1Database, guid: string) {
     const current = await db
@@ -83,57 +84,60 @@ export async function getUpdatableFeedSources(db: D1Database, feedGuid: string) 
     return results.map(item => new ServerFeedSource(item))
 }
 
-interface GetFeedItemsOptions {
-    sortOrder?: 'asc' | 'desc'
+interface PageOptions {
     limit?: number
+    /** Deprecated paging for clients from before cursors; ignored when `cursor` is set. */
     offset?: number
+    /** The page after this item (see utils/cursor.ts); the first page when absent. */
+    cursor?: ItemCursor | null
 }
 
-export async function getFeedItems(db: D1Database, options: GetFeedItemsOptions = {}) {
-    const {
-        sortOrder = 'desc',
-        limit = 20,
-        offset = 0,
-    } = options
-
+/**
+ * The page and the next page's cursor. Fetches one row more than asked for to
+ * know whether there is a next page. With `offset` (and no cursor) it pages
+ * the old way; the order is the same, with the guid tiebreak.
+ */
+async function itemPage(db: D1Database, sql: {from: string, where: string, params: unknown[]}, order: SortOrder, options: PageOptions) {
+    const {limit = 20, offset, cursor = null} = options
+    const page = keyset(cursor, order)
+    const useOffset = !cursor && offset !== undefined
     const {results} = await db
         .prepare(`
-            SELECT feed_item.* FROM feed_item
-            JOIN feed ON feed_item.source_feed = feed.guid
-            WHERE feed.active = TRUE AND feed_item.finished = FALSE
-            ORDER BY feed_item.date ${sortOrder.toUpperCase()}
-            LIMIT ? OFFSET ?`)
-        .bind(limit, offset)
+            SELECT feed_item.* FROM ${sql.from}
+            WHERE ${sql.where} AND ${page.condition}
+            ${page.orderBy}
+            LIMIT ?${useOffset ? ' OFFSET ?' : ''}`)
+        .bind(...sql.params, ...page.params, limit + 1, ...(useOffset ? [offset] : []))
         .all<RawFeedItem>()
 
-    return results.map(item => new ServerFeedItem(item))
+    return toPage(results.map(item => new ServerFeedItem(item)), limit)
 }
 
-interface GetFeedItemsForFeedOptions {
+interface GetFeedItemsOptions extends PageOptions {
+    sortOrder?: SortOrder
+}
+
+/** Unfinished items of active feeds. */
+export async function getFeedItems(db: D1Database, options: GetFeedItemsOptions = {}) {
+    return itemPage(db, {
+        from: 'feed_item JOIN feed ON feed_item.source_feed = feed.guid',
+        where: 'feed.active = TRUE AND feed_item.finished = FALSE',
+        params: [],
+    }, options.sortOrder ?? 'desc', options)
+}
+
+interface GetFeedItemsForFeedOptions extends PageOptions {
     includeFinished?: boolean
-    sortOrder?: 'asc' | 'desc'
-    limit?: number
-    offset?: number
+    sortOrder?: SortOrder
 }
 
 export async function getFeedItemsForFeed(db: D1Database, feedGuid: string, options: GetFeedItemsForFeedOptions = {}) {
-    const {
-        includeFinished = false,
-        sortOrder = 'asc',
-        limit = 20,
-        offset = 0,
-    } = options
-
-    const {results} = await db
-        .prepare(`
-            SELECT * FROM feed_item
-            WHERE source_feed = ? ${includeFinished ? '' : 'AND finished = FALSE'}
-            ORDER BY date ${sortOrder === 'desc' ? 'DESC' : 'ASC'}
-            LIMIT ? OFFSET ?`)
-        .bind(feedGuid, limit, offset)
-        .all<RawFeedItem>()
-
-    return results.map(item => new ServerFeedItem(item))
+    const {includeFinished = false, sortOrder = 'asc'} = options
+    return itemPage(db, {
+        from: 'feed_item',
+        where: `feed_item.source_feed = ?${includeFinished ? '' : ' AND feed_item.finished = FALSE'}`,
+        params: [feedGuid],
+    }, sortOrder, options)
 }
 
 export async function getFeedFilesForFeed(db: D1Database, feedGuid: string) {
@@ -219,26 +223,9 @@ export async function getFeedItemDateRange(db: D1Database, feedGuid: string) {
     }
 }
 
-interface GetBookmarkedFeedItemsOptions {
-    limit?: number
-    offset?: number
-}
-
 /** Bookmarked items of every feed, finished or not, newest first. */
-export async function getBookmarkedFeedItems(db: D1Database, options: GetBookmarkedFeedItemsOptions = {}) {
-    const {limit = 20, offset = 0} = options
-
-    const {results} = await db
-        .prepare(`
-            SELECT feed_item.* FROM feed_item
-            WHERE feed_item.bookmarked = TRUE
-            ORDER BY feed_item.date DESC, feed_item.guid
-            LIMIT ? OFFSET ?
-        `)
-        .bind(limit, offset)
-        .all<RawFeedItem>()
-
-    return results.map(item => new ServerFeedItem(item))
+export async function getBookmarkedFeedItems(db: D1Database, options: PageOptions = {}) {
+    return itemPage(db, {from: 'feed_item', where: 'feed_item.bookmarked = TRUE', params: []}, 'desc', options)
 }
 
 /******************************************************************************
@@ -266,13 +253,23 @@ export interface UpdateFeedItemPatch {
     bookmarked?: boolean
 }
 
-/** Applies the user-editable fields of a feed item; fields left undefined are untouched. */
+/**
+ * Applies the user-editable fields of a feed item; fields left undefined are
+ * untouched. Returns the item's version afterwards (a trigger bumps it when a
+ * value changed), or null when there is no such item.
+ */
 export async function updateFeedItem(db: D1Database, feedItemGuid: string, patch: UpdateFeedItemPatch) {
     const columns: [string, unknown][] = []
     if (patch.finished !== undefined) columns.push(['finished', patch.finished ? 1 : 0])
     if (patch.progress !== undefined) columns.push(['progress', patch.progress])
     if (patch.bookmarked !== undefined) columns.push(['bookmarked', patch.bookmarked ? 1 : 0])
     await updateRow(db, 'feed_item', feedItemGuid, columns)
+    // Not RETURNING: it reports the row before AFTER triggers run.
+    const row = await db
+        .prepare('SELECT updated_at FROM feed_item WHERE guid = ?')
+        .bind(feedItemGuid)
+        .first<{updated_at: string}>()
+    return row?.updated_at ?? null
 }
 
 // Column names come only from the fixed lists above, never from request input.

@@ -6,6 +6,7 @@
  */
 import {afterEach, describe, expect, it, vi} from 'vitest'
 import client from './client.ts'
+import {makeFullItem} from './testing/helpers.ts'
 
 interface RecordedCall {
     url: URL
@@ -62,7 +63,7 @@ describe('feeds', () => {
     })
 
     it('getFeedFeedItems serialises the paging options, dropping undefined', async () => {
-        const calls = stubFetch([])
+        const calls = stubFetch({items: [], next_cursor: null})
         await client.getFeedFeedItems('feed-1', {includeFinished: true, sortOrder: 'asc', limit: 10})
         expect(calls[0].url.pathname).toBe('/api/feed/feed-1/feeditem')
         expect(Object.fromEntries(calls[0].url.searchParams))
@@ -81,13 +82,27 @@ describe('feeds', () => {
 
 describe('feed items', () => {
     it('getFeedItems forwards paging and drops bookmarked=false', async () => {
-        const calls = stubFetch([])
-        await client.getFeedItems({bookmarked: false, limit: 20, offset: 40})
+        const calls = stubFetch({items: [], next_cursor: null})
+        await client.getFeedItems({bookmarked: false, limit: 20, cursor: 'abc'})
         expect(calls[0].url.pathname).toBe('/api/feeditem')
-        expect(Object.fromEntries(calls[0].url.searchParams)).toEqual({limit: '20', offset: '40'})
+        expect(Object.fromEntries(calls[0].url.searchParams)).toEqual({limit: '20', cursor: 'abc'})
 
-        await client.getFeedItems({bookmarked: true})
-        expect(calls[1].url.searchParams.get('bookmarked')).toBe('true')
+        await client.getFeedItems({bookmarked: true, cursor: null})
+        expect(Object.fromEntries(calls[1].url.searchParams)).toEqual({bookmarked: 'true'})
+    })
+
+    it('getFeedItems returns the page and its next cursor', async () => {
+        const item = makeFullItem()
+        stubFetch({items: [item], next_cursor: 'next'})
+        const result = await client.getFeedItems()
+        expect(result).toMatchObject({ok: true, data: {items: [item], nextCursor: 'next'}})
+    })
+
+    it('getFeedItems treats a bare array (an offset answer) as the last page', async () => {
+        const item = makeFullItem()
+        stubFetch([item])
+        const result = await client.getFeedItems()
+        expect(result).toMatchObject({ok: true, data: {items: [item], nextCursor: null}})
     })
 
     it('getAdjacentFeedItems → GET /api/feeditem/:guid/adjacent', async () => {

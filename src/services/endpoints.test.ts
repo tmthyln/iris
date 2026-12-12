@@ -53,6 +53,11 @@ interface Guided {
     guid: string
 }
 
+interface Page {
+    items: Guided[]
+    next_cursor: string | null
+}
+
 async function expectError(response: Response, status: number, error: string) {
     expect(response.status).toBe(status)
     expect(await read<ErrorBody>(response)).toEqual({error})
@@ -60,7 +65,7 @@ async function expectError(response: Response, status: number, error: string) {
 
 const PREVIEW_KEYS = [
     'bookmarked', 'date', 'description', 'duration', 'duration_unit', 'enclosure_length', 'enclosure_type',
-    'enclosure_url', 'episode', 'finished', 'guid', 'keywords', 'link', 'pinned_audio', 'progress', 'season', 'source_feed', 'summary', 'title',
+    'enclosure_url', 'episode', 'finished', 'guid', 'keywords', 'link', 'pinned_audio', 'progress', 'season', 'source_feed', 'summary', 'title', 'updated_at',
 ]
 
 const CLIENT_TRANSCRIPT_KEYS = [
@@ -341,30 +346,41 @@ describe('GET /api/feed/:guid/feeditem', () => {
         await seedFeedItem('feed-b', {guid: 'item-other'})
     }
 
-    test('lists unfinished items oldest first by default', async () => {
+    test('lists unfinished items oldest first by default, as a page', async () => {
         await seed()
         const {env} = testEnv()
 
         const response = await app.request('/api/feed/feed-a/feeditem', {}, env)
         expect(response.status).toBe(200)
-        const items = await read<Record<string, unknown>[]>(response)
-        expect(items.map(i => i.guid)).toEqual(['item-1', 'item-3'])
-        expect(items[0]).toHaveProperty('encoded_content')
+        const page = await read<{items: Record<string, unknown>[], next_cursor: string | null}>(response)
+        expect(page.items.map(i => i.guid)).toEqual(['item-1', 'item-3'])
+        expect(page.items[0]).toHaveProperty('encoded_content')
+        expect(page.items[0].updated_at).toEqual(expect.any(String))
+        expect(page.next_cursor).toBeNull()
     })
 
-    test('honours include_finished, sort_order, limit and offset', async () => {
+    test('honours include_finished, sort_order, limit and cursor', async () => {
         await seed()
         const {env} = testEnv()
 
-        const guids = async (query: string) =>
-            (await read<Guided[]>(await app.request(`/api/feed/feed-a/feeditem?${query}`, {}, env))).map(i => i.guid)
+        const page = async (query: string) => await read<Page>(await app.request(`/api/feed/feed-a/feeditem?${query}`, {}, env))
+        const guids = async (query: string) => (await page(query)).items.map(i => i.guid)
 
         expect(await guids('include_finished=true')).toEqual(['item-1', 'item-2', 'item-3'])
         expect(await guids('include_finished=false')).toEqual(['item-1', 'item-3'])
         expect(await guids('include_finished=true&sort_order=desc')).toEqual(['item-3', 'item-2', 'item-1'])
         expect(await guids('include_finished=true&sort_order=sideways')).toEqual(['item-1', 'item-2', 'item-3'])
-        expect(await guids('include_finished=true&limit=2')).toEqual(['item-1', 'item-2'])
-        expect(await guids('include_finished=true&limit=2&offset=2')).toEqual(['item-3'])
+        const first = await page('include_finished=true&limit=2')
+        expect(first.items.map(i => i.guid)).toEqual(['item-1', 'item-2'])
+        expect(await guids(`include_finished=true&limit=2&cursor=${first.next_cursor}`)).toEqual(['item-3'])
+    })
+
+    test('answers clients paging by offset with a bare array', async () => {
+        await seed()
+        const {env} = testEnv()
+
+        const items = await read<Guided[]>(await app.request('/api/feed/feed-a/feeditem?include_finished=true&limit=2&offset=2', {}, env))
+        expect(items.map(i => i.guid)).toEqual(['item-3'])
     })
 })
 
@@ -382,38 +398,66 @@ describe('GET /api/feeditem', () => {
         await seedFeedItem('feed-inactive', {guid: 'item-hidden'})
     }
 
+    const page = async (path: string, env: Env) => await read<Page>(await app.request(path, {}, env))
+    const guids = async (path: string, env: Env) => (await page(path, env)).items.map(i => i.guid)
+
     test('lists unfinished items of active feeds, newest first', async () => {
         await seed()
         const {env} = testEnv()
 
         const response = await app.request('/api/feeditem', {}, env)
         expect(response.status).toBe(200)
-        expect((await read<Guided[]>(response)).map(i => i.guid)).toEqual(['item-3', 'item-1'])
+        expect((await read<Page>(response)).items.map(i => i.guid)).toEqual(['item-3', 'item-1'])
     })
 
     test('bookmarked=true lists bookmarked items regardless of state', async () => {
         await seed()
         const {env} = testEnv()
-
-        const response = await app.request('/api/feeditem?bookmarked=true', {}, env)
-        expect((await read<Guided[]>(response)).map(i => i.guid)).toEqual(['item-2'])
+        expect(await guids('/api/feeditem?bookmarked=true', env)).toEqual(['item-2'])
     })
 
-    test('bookmarked=true applies limit and offset', async () => {
+    test('bookmarked=true pages by cursor', async () => {
         await seed()
         await seedFeedItem('feed-a', {guid: 'item-4', bookmarked: true})
         const {env} = testEnv()
 
-        expect((await read<Guided[]>(await app.request('/api/feeditem?bookmarked=true&limit=1', {}, env))).map(i => i.guid)).toEqual(['item-4'])
-        expect((await read<Guided[]>(await app.request('/api/feeditem?bookmarked=true&limit=1&offset=1', {}, env))).map(i => i.guid)).toEqual(['item-2'])
+        const first = await page('/api/feeditem?bookmarked=true&limit=1', env)
+        expect(first.items.map(i => i.guid)).toEqual(['item-4'])
+        const second = await page(`/api/feeditem?bookmarked=true&limit=1&cursor=${first.next_cursor}`, env)
+        expect(second.items.map(i => i.guid)).toEqual(['item-2'])
+        expect(second.next_cursor).toBeNull()
     })
 
-    test('applies limit and offset', async () => {
+    test('pages by cursor', async () => {
         await seed()
         const {env} = testEnv()
 
-        expect((await read<Guided[]>(await app.request('/api/feeditem?limit=1', {}, env))).map(i => i.guid)).toEqual(['item-3'])
-        expect((await read<Guided[]>(await app.request('/api/feeditem?limit=1&offset=1', {}, env))).map(i => i.guid)).toEqual(['item-1'])
+        const first = await page('/api/feeditem?limit=1', env)
+        expect(first.items.map(i => i.guid)).toEqual(['item-3'])
+        expect(await guids(`/api/feeditem?limit=1&cursor=${first.next_cursor}`, env)).toEqual(['item-1'])
+    })
+
+    test('caps the page size', async () => {
+        await seed()
+        const {env} = testEnv()
+        expect(await guids('/api/feeditem?limit=0', env)).toEqual(['item-3'])
+        expect((await page('/api/feeditem?limit=100000', env)).next_cursor).toBeNull()
+    })
+
+    test('rejects a cursor it did not issue', async () => {
+        const {env} = testEnv()
+        await expectError(await app.request('/api/feeditem?cursor=not-a-cursor', {}, env), 400, 'Invalid cursor')
+        await expectError(await app.request('/api/feed/feed-a/feeditem?cursor=e30', {}, env), 400, 'Invalid cursor')
+    })
+
+    test('answers clients paging by offset with a bare array', async () => {
+        await seed()
+        const {env} = testEnv()
+
+        const read1 = async (path: string) => (await read<Guided[]>(await app.request(path, {}, env))).map(i => i.guid)
+        expect(await read1('/api/feeditem?limit=1&offset=0')).toEqual(['item-3'])
+        expect(await read1('/api/feeditem?limit=1&offset=1')).toEqual(['item-1'])
+        expect(await read1('/api/feeditem?bookmarked=true&offset=0')).toEqual(['item-2'])
     })
 })
 
@@ -877,6 +921,22 @@ describe('PATCH /api/feeditem/:guid', () => {
         await expectError(await json('/api/feeditem/item-a', 'PATCH', {title: 'x'}, env), 422, 'Cannot update the feed item field: title')
         await expectError(await json('/api/feeditem/item-a', 'PATCH', {progress: '12'}, env), 422, 'progress must be a number')
         await expectError(await json('/api/feeditem/item-a', 'PATCH', {progress: null}, env), 422, 'progress must be a number')
+    })
+
+    test('answers with the item\'s version', async () => {
+        await seedFeed({guid: 'feed-a'})
+        await seedFeedItem('feed-a', {guid: 'item-a'})
+        const {env} = testEnv()
+
+        const response = await json('/api/feeditem/item-a', 'PATCH', {bookmarked: true}, env)
+        expect(response.status).toBe(200)
+        const {updated_at} = await read<{updated_at: string}>(response)
+        expect((await db.prepare('SELECT updated_at FROM feed_item WHERE guid = ?').bind('item-a').first())).toEqual({updated_at})
+    })
+
+    test('answers 404 for an unknown item', async () => {
+        const {env} = testEnv()
+        await expectError(await json('/api/feeditem/nope', 'PATCH', {finished: true}, env), 404, 'No feed item found with guid: nope')
     })
 
     test('an empty update is a no-op', async () => {

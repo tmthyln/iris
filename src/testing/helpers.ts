@@ -24,6 +24,11 @@ export function ok<T>(data: T, status = 200): ApiResult<T> {
     return {ok: true, status, data}
 }
 
+/** A successful cursor page, as `client.getFeedItems`/`getFeedFeedItems` return it. */
+export function okPage<T>(items: T[], nextCursor: string | null = null): ApiResult<{items: T[], nextCursor: string | null}> {
+    return ok({items, nextCursor})
+}
+
 export function err(status: number | null = 500, error = 'Test error'): ApiResult<never> {
     return {ok: false, status, error}
 }
@@ -118,6 +123,7 @@ export function makeItem(overrides: Partial<FeedItemPreview> = {}): FeedItemPrev
         bookmarked: false,
         pinned_audio: false,
         summary: null,
+        updated_at: '2026-01-01T00:00:00.000Z',
         ...overrides,
     }
 }

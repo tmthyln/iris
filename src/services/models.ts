@@ -442,6 +442,7 @@ export interface RawFeedItem {
     pinned_audio_key?: string | null
     summary?: string | null
     summary_source_hash?: string | null
+    updated_at?: string
 }
 
 export class ServerFeedItem extends ServerEntity {
@@ -469,6 +470,12 @@ export class ServerFeedItem extends ServerEntity {
     // Written only by the summarize-feed-item task; persistTo leaves both alone.
     summary: string | null;
     summary_source_hash: string | null;
+    /**
+     * Version of the row: ISO UTC with milliseconds, maintained by triggers
+     * (migration 0016) on every change a client can see. '' on an item not
+     * read from the database. persistTo never writes it.
+     */
+    updated_at: string;
 
     constructor(data: RawFeedItem) {
         super('feed_item', {
@@ -498,6 +505,7 @@ export class ServerFeedItem extends ServerEntity {
         this.pinned_audio_key = data.pinned_audio_key ?? null
         this.summary = data.summary ?? null
         this.summary_source_hash = data.summary_source_hash ?? null
+        this.updated_at = data.updated_at ?? ''
     }
 
     async persistTo(db: D1Database) {
@@ -579,6 +587,8 @@ export class ClientFeedItemPreview {
      * for previews; null when the description is short or not summarised yet.
      */
     summary: string | null;
+    /** Version of the item; of two copies, the one with the larger value is newer. */
+    updated_at: string;
 
     constructor(data: ServerFeedItem) {
         this.guid = data.guid
@@ -600,6 +610,7 @@ export class ClientFeedItemPreview {
         this.bookmarked = data.bookmarked
         this.pinned_audio = data.pinned_audio_key !== null
         this.summary = data.summary
+        this.updated_at = data.updated_at
     }
 }
 

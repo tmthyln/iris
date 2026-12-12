@@ -2,14 +2,14 @@ import {flushPromises} from '@vue/test-utils'
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
 import client from '../client.ts'
 import {useFeedStore} from '../stores/feeds.ts'
-import {makeFeed, makeFullItem, ok, stubClient, mountApp} from '../testing/helpers.ts'
+import {makeFeed, makeFullItem, ok, okPage, stubClient, mountApp} from '../testing/helpers.ts'
 import SubscriptionView from './SubscriptionView.vue'
 
 beforeEach(() => sessionStorage.clear())   // showFinished / sortAscending persist there
 afterEach(() => vi.restoreAllMocks())
 
 async function mountSubscription({feed = makeFeed(), items = [] as ReturnType<typeof makeFullItem>[], moreFeeds = [] as ReturnType<typeof makeFeed>[]} = {}) {
-    stubClient('getFeedFeedItems', ok(items))
+    stubClient('getFeedFeedItems', okPage(items))
     const mounted = await mountApp(SubscriptionView, {props: {guid: feed.guid}})
     useFeedStore().feeds = [feed, ...moreFeeds]
     await flushPromises()
@@ -18,7 +18,7 @@ async function mountSubscription({feed = makeFeed(), items = [] as ReturnType<ty
 
 describe('header', () => {
     it('shows a loading title until the feed list arrives', async () => {
-        stubClient('getFeedFeedItems', ok([]))
+        stubClient('getFeedFeedItems', okPage([]))
         const {wrapper} = await mountApp(SubscriptionView, {props: {guid: 'unknown'}})
         expect(wrapper.find('h1').text()).toBe('Loading subscription...')
     })
@@ -53,7 +53,7 @@ describe('item pages', () => {
         const items = [makeFullItem(), makeFullItem()]
         const {wrapper, feed} = await mountSubscription({items})
         expect(vi.mocked(client.getFeedFeedItems)).toHaveBeenCalledExactlyOnceWith(
-            feed.guid, {includeFinished: false, sortOrder: 'desc', limit: 20, offset: 0})
+            feed.guid, {includeFinished: false, sortOrder: 'desc', limit: 20, cursor: null})
         expect(wrapper.text()).toContain(items[0].title)
         expect(wrapper.find('h2').text()).toBe('Unseen Posts')
     })

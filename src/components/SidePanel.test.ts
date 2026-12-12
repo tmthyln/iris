@@ -4,13 +4,13 @@ import client from '../client.ts'
 import {useFeedItemStore} from '../stores/feeditems.ts'
 import {useFeedStore} from '../stores/feeds.ts'
 import {useDownloadStore} from '../stores/downloads.ts'
-import {err, makeFeed, makeFullItem, makeItem, ok, stubClient, mountApp} from '../testing/helpers.ts'
+import {err, makeFeed, makeFullItem, makeItem, ok, okPage, stubClient, mountApp} from '../testing/helpers.ts'
 import SidePanel from './SidePanel.vue'
 
 beforeEach(() => localStorage.clear())
 afterEach(() => vi.restoreAllMocks())
 
-async function mountPanel({bookmarked = ok([]) as Awaited<ReturnType<typeof client.getFeedItems>>} = {}) {
+async function mountPanel({bookmarked = okPage([]) as Awaited<ReturnType<typeof client.getFeedItems>>} = {}) {
     stubClient('getFeedItems', bookmarked)
     const mounted = await mountApp(SidePanel)
     await flushPromises()
@@ -90,7 +90,7 @@ describe('downloads link', () => {
 describe('bookmarks', () => {
     it('loads bookmarked items on mount and lists them', async () => {
         const items = [makeFullItem({bookmarked: true}), makeFullItem({bookmarked: true})]
-        const {wrapper} = await mountPanel({bookmarked: ok(items)})
+        const {wrapper} = await mountPanel({bookmarked: okPage(items)})
 
         expect(vi.mocked(client.getFeedItems)).toHaveBeenCalledExactlyOnceWith({bookmarked: true, limit: 20})
         const links = wrapper.findAll('a').filter(a => a.attributes('href')?.startsWith('/subscriptions/item/'))
@@ -108,34 +108,34 @@ describe('bookmarks', () => {
         expect(wrapper.text()).not.toContain('No bookmarks!')
 
         const item = makeFullItem({bookmarked: true})
-        stubClient('getFeedItems', ok([item]))
+        stubClient('getFeedItems', okPage([item]))
         await wrapper.findAll('button').find(b => b.text() === 'Retry')!.trigger('click')
         await flushPromises()
         expect(wrapper.text()).toContain(item.title)
     })
 
-    it('offers more bookmarks only after a full page', async () => {
+    it('offers more bookmarks while the server has more', async () => {
         const firstPage = Array.from({length: 20}, () => makeFullItem({bookmarked: true}))
-        const {wrapper} = await mountPanel({bookmarked: ok(firstPage)})
+        const {wrapper} = await mountPanel({bookmarked: okPage(firstPage, 'c1')})
         const more = () => wrapper.findAll('button').find(b => b.text() === 'Show more bookmarks')
 
         const last = makeFullItem({bookmarked: true})
-        stubClient('getFeedItems', ok([last]))
+        stubClient('getFeedItems', okPage([last]))
         await more()!.trigger('click')
         await flushPromises()
-        expect(vi.mocked(client.getFeedItems)).toHaveBeenLastCalledWith({bookmarked: true, limit: 20, offset: 20})
+        expect(vi.mocked(client.getFeedItems)).toHaveBeenLastCalledWith({bookmarked: true, limit: 20, cursor: 'c1'})
         expect(wrapper.text()).toContain(last.title)
         expect(more()).toBeUndefined()
     })
 
     it('has no "show more" for a short list', async () => {
-        const {wrapper} = await mountPanel({bookmarked: ok([makeFullItem({bookmarked: true})])})
+        const {wrapper} = await mountPanel({bookmarked: okPage([makeFullItem({bookmarked: true})])})
         expect(wrapper.text()).not.toContain('Show more bookmarks')
     })
 
     it('unbookmarks an item from the panel', async () => {
         const item = makeFullItem({bookmarked: true})
-        const {wrapper} = await mountPanel({bookmarked: ok([item])})
+        const {wrapper} = await mountPanel({bookmarked: okPage([item])})
         stubClient('modifyFeedItem', ok(undefined))
 
         await wrapper.find('span[title="Unbookmark this item"]').trigger('click')

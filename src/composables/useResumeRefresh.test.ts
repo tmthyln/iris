@@ -6,7 +6,7 @@ import client from '../client.ts'
 import {useFeedItemStore} from '../stores/feeditems.ts'
 import {useFeedStore} from '../stores/feeds.ts'
 import {useQueueStore} from '../stores/queue.ts'
-import {makeFeed, makeFullItem, makeItem, ok, stubClient} from '../testing/helpers.ts'
+import {makeFeed, makeFullItem, makeItem, ok, okPage, stubClient} from '../testing/helpers.ts'
 import {useResumeRefresh} from './useResumeRefresh.ts'
 
 let visibility: DocumentVisibilityState = 'visible'
@@ -73,7 +73,7 @@ describe('on resume (hidden → visible)', () => {
 
         // Connectivity is back by the time the app is resumed.
         stubClient('getFeeds', ok([makeFeed()]))
-        stubClient('getFeedItems', ok([makeFullItem()]))
+        stubClient('getFeedItems', okPage([makeFullItem()]))
         stubClient('getQueue', ok([makeItem()]))
         await backgroundAndResume()
 
@@ -86,7 +86,7 @@ describe('on resume (hidden → visible)', () => {
 
     it('leaves fresh data and a healthy queue alone', async () => {
         stubClient('getFeeds', ok([makeFeed()]))
-        stubClient('getFeedItems', ok([makeFullItem()]))
+        stubClient('getFeedItems', okPage([makeFullItem()]))
         stubClient('getQueue', ok([makeItem()]))
         const feedStore = useFeedStore()
         const feedItemStore = useFeedItemStore()
@@ -105,7 +105,7 @@ describe('on resume (hidden → visible)', () => {
     it('refreshes data that has gone stale in the background', async () => {
         vi.useFakeTimers({toFake: ['Date']})
         stubClient('getFeeds', ok([makeFeed()]))
-        stubClient('getFeedItems', ok([makeFullItem()]))
+        stubClient('getFeedItems', okPage([makeFullItem()]))
         const feedStore = useFeedStore()
         const feedItemStore = useFeedItemStore()
         await feedStore.loadFeeds()

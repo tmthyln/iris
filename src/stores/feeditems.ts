@@ -66,6 +66,8 @@ function settlePendingUpdate(guid: string, sent: FeedItemUpdate, onlyIfUnchanged
 // kilobytes per post (localStorage holds about 5 MB, shared with the queue).
 const BOOKMARKED_KEY = 'iris-bookmarked'
 
+const PAGE_SIZE = 20
+
 function toPreview(item: FeedItemPreview): FeedItemPreview {
     const copy: Record<string, unknown> = {...item}
     delete copy.encoded_content
@@ -129,6 +131,8 @@ export const useFeedItemStore = defineStore('feeditems', {
         bookmarked: [] as string[],
         bookmarkedLoadState: 'unloaded' as LoadingState,
         bookmarkedHasMore: true,
+        /** Where the next page of bookmarks starts (see client.getFeedItems). */
+        bookmarkedCursor: null as string | null,
         /** The list on screen is the service worker's offline copy. */
         bookmarkedFromCache: false,
 
@@ -136,6 +140,7 @@ export const useFeedItemStore = defineStore('feeditems', {
         recentLoadState: 'unloaded' as LoadingState,
         recentLoadedAt: null as number | null,
         recentHasMore: true,
+        recentCursor: null as string | null,
         /** The list on screen is the service worker's offline copy. */
         recentFromCache: false,
     }),
@@ -296,8 +301,8 @@ export const useFeedItemStore = defineStore('feeditems', {
 
             // Bookmarks made or removed offline change what belongs in the list.
             await this.flushPendingUpdates()
-            const result = await client.getFeedItems({bookmarked: true, limit: 20})
-            const data = result.ok ? withPendingUpdates(result.data) : null
+            const result = await client.getFeedItems({bookmarked: true, limit: PAGE_SIZE})
+            const data = result.ok ? withPendingUpdates(result.data.items) : null
             if (data) {
                 this.bookmarkedFromCache = result.ok && !!result.fromCache
                 this.bookmarked.length = 0
@@ -308,7 +313,8 @@ export const useFeedItemStore = defineStore('feeditems', {
                     })
                 )
 
-                this.bookmarkedHasMore = data.length >= 20
+                this.bookmarkedCursor = result.ok ? result.data.nextCursor : null
+                this.bookmarkedHasMore = this.bookmarkedCursor !== null
                 this.bookmarkedLoadState = 'loaded'
                 this.saveBookmarks()
             } else {
@@ -322,11 +328,10 @@ export const useFeedItemStore = defineStore('feeditems', {
 
             this.bookmarkedLoadState = 'loading'
 
-            // Bookmarking or unbookmarking since the last page shifts the
-            // server's offsets by one: duplicates are skipped below, and an
-            // item skipped over shows on the next full load.
-            const result = await client.getFeedItems({bookmarked: true, limit: 20, offset: this.bookmarked.length})
-            const data = result.ok ? withPendingUpdates(result.data) : null
+            // The page after the last item of the previous one, whatever
+            // was bookmarked or unbookmarked since.
+            const result = await client.getFeedItems({bookmarked: true, limit: PAGE_SIZE, cursor: this.bookmarkedCursor})
+            const data = result.ok ? withPendingUpdates(result.data.items) : null
 
             if (data) {
                 this.bookmarked.push(...data
@@ -336,7 +341,8 @@ export const useFeedItemStore = defineStore('feeditems', {
                         return item.guid
                     })
                 )
-                this.bookmarkedHasMore = data.length >= 20
+                this.bookmarkedCursor = result.ok ? result.data.nextCursor : null
+                this.bookmarkedHasMore = this.bookmarkedCursor !== null
                 this.saveBookmarks()
             }
             // A failed page keeps the list as it was; the button stays to retry.
@@ -358,10 +364,10 @@ export const useFeedItemStore = defineStore('feeditems', {
 
             // Items finished offline leave the list.
             await this.flushPendingUpdates()
-            const result = await client.getFeedItems({limit: 20})
+            const result = await client.getFeedItems({limit: PAGE_SIZE})
             // Offline, the server's copy (the service worker's) may still
             // list items finished here since.
-            const data = result.ok ? withPendingUpdates(result.data) : null
+            const data = result.ok ? withPendingUpdates(result.data.items) : null
 
             if (data) {
                 this.recentFromCache = result.ok && !!result.fromCache
@@ -373,7 +379,8 @@ export const useFeedItemStore = defineStore('feeditems', {
                     }))
                 )
 
-                this.recentHasMore = data.length >= 20
+                this.recentCursor = result.ok ? result.data.nextCursor : null
+                this.recentHasMore = this.recentCursor !== null
                 this.recentLoadState = 'loaded'
                 // An offline copy counts as stale, to be replaced on resume
                 // or reconnect.
@@ -402,10 +409,10 @@ export const useFeedItemStore = defineStore('feeditems', {
 
             this.recentLoadState = 'loading'
 
-            // The server's offset counts unread items only, as the list on
-            // screen does: items finished since the last page have left both.
-            const result = await client.getFeedItems({limit: 20, offset: this.recentItems.length})
-            const data = result.ok ? withPendingUpdates(result.data) : null
+            // The page after the last item of the previous one: items
+            // finished or added since don't shift it.
+            const result = await client.getFeedItems({limit: PAGE_SIZE, cursor: this.recentCursor})
+            const data = result.ok ? withPendingUpdates(result.data.items) : null
 
             if (data) {
                 this.recent.push(...data
@@ -416,7 +423,8 @@ export const useFeedItemStore = defineStore('feeditems', {
                     })
                 )
 
-                this.recentHasMore = data.length >= 20
+                this.recentCursor = result.ok ? result.data.nextCursor : null
+                this.recentHasMore = this.recentCursor !== null
                 this.recentLoadState = 'loaded'
             } else {
                 this.recentLoadState = 'loaded'

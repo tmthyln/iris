@@ -37,6 +37,7 @@ import {
 import {ServerFeed, ServerFeedFile, ServerFeedItem, ServerFeedSource, ServerPushSubscription, ServerTranscript} from './models'
 import {type FetchSuccessFileResult} from './types'
 import {type ChannelData, type ChannelItemData, computeFeedItemContentHash, sha256Encode} from './utils/files'
+import {decodeCursor} from './utils/cursor'
 import {countRows, dateAt, rawFeedItem, resetStorage, seedFeed, seedFeedItem, seedFeedSource} from './testing/fixtures'
 
 const db = env.DB
@@ -48,6 +49,13 @@ afterEach(() => {
 })
 
 const guids = (items: {guid: string}[]) => items.map(item => item.guid)
+
+const OLD = '2000-01-01T00:00:00.000Z'
+const updatedAt = async (guid: string) =>
+    (await db.prepare('SELECT updated_at FROM feed_item WHERE guid = ?').bind(guid).first<{updated_at: string}>())!.updated_at
+// Changes only updated_at, which the update trigger ignores.
+const setUpdatedAt = (guid: string, value: string) =>
+    db.prepare('UPDATE feed_item SET updated_at = ? WHERE guid = ?').bind(value, guid).run()
 
 async function insertTranscript(feedItemGuid: string, fields: {model?: string, status?: string, requested_at?: string, language?: string | null} = {}) {
     const {model = 'whisper', status = 'pending', requested_at = dateAt(1), language = null} = fields
@@ -277,7 +285,7 @@ describe('getFeedItems', () => {
         await seedFeedItem('active', {guid: 'done', date: dateAt(2), finished: true})
         await seedFeedItem('inactive', {guid: 'hidden', date: dateAt(4)})
 
-        const items = await getFeedItems(db)
+        const items = (await getFeedItems(db)).items
         expect(items[0]).toBeInstanceOf(ServerFeedItem)
         expect(guids(items)).toEqual(['new', 'old'])
     })
@@ -287,7 +295,7 @@ describe('getFeedItems', () => {
         await seedFeedItem('feed-a', {guid: 'old', date: dateAt(1)})
         await seedFeedItem('feed-a', {guid: 'new', date: dateAt(2)})
 
-        expect(guids(await getFeedItems(db, {sortOrder: 'asc'}))).toEqual(['old', 'new'])
+        expect(guids((await getFeedItems(db, {sortOrder: 'asc'})).items)).toEqual(['old', 'new'])
     })
 
     test('applies limit and offset', async () => {
@@ -296,9 +304,76 @@ describe('getFeedItems', () => {
             await seedFeedItem('feed-a', {guid: `i${i}`, date: dateAt(i)})
         }
 
-        expect(guids(await getFeedItems(db, {limit: 2}))).toEqual(['i5', 'i4'])
-        expect(guids(await getFeedItems(db, {limit: 2, offset: 2}))).toEqual(['i3', 'i2'])
-        expect(guids(await getFeedItems(db, {offset: 4}))).toEqual(['i1'])
+        expect(guids((await getFeedItems(db, {limit: 2})).items)).toEqual(['i5', 'i4'])
+        expect(guids((await getFeedItems(db, {limit: 2, offset: 2})).items)).toEqual(['i3', 'i2'])
+        expect(guids((await getFeedItems(db, {offset: 4})).items)).toEqual(['i1'])
+    })
+
+    test('pages by cursor, reporting the next cursor only while more remain', async () => {
+        await seedFeed({guid: 'feed-a'})
+        for (let i = 1; i <= 5; i++) {
+            await seedFeedItem('feed-a', {guid: `i${i}`, date: dateAt(i)})
+        }
+
+        const first = await getFeedItems(db, {limit: 2})
+        expect(guids(first.items)).toEqual(['i5', 'i4'])
+        const second = await getFeedItems(db, {limit: 2, cursor: decodeCursor(first.nextCursor!)})
+        expect(guids(second.items)).toEqual(['i3', 'i2'])
+        const last = await getFeedItems(db, {limit: 2, cursor: decodeCursor(second.nextCursor!)})
+        expect(guids(last.items)).toEqual(['i1'])
+        expect(last.nextCursor).toBeNull()
+        expect((await getFeedItems(db, {limit: 5})).nextCursor).toBeNull()
+    })
+
+    test('items leaving or joining the list above a cursor do not shift the next page', async () => {
+        await seedFeed({guid: 'feed-a'})
+        for (let i = 1; i <= 4; i++) {
+            await seedFeedItem('feed-a', {guid: `i${i}`, date: dateAt(i)})
+        }
+        const first = await getFeedItems(db, {limit: 2})
+        expect(guids(first.items)).toEqual(['i4', 'i3'])
+
+        await updateFeedItem(db, 'i4', {finished: true})
+        await seedFeedItem('feed-a', {guid: 'newer', date: dateAt(9)})
+        const second = await getFeedItems(db, {limit: 2, cursor: decodeCursor(first.nextCursor!)})
+        expect(guids(second.items)).toEqual(['i2', 'i1'])
+    })
+
+    test('orders items with the same date by guid, so pages neither skip nor repeat them', async () => {
+        await seedFeed({guid: 'feed-a'})
+        for (const guid of ['c', 'a', 'e', 'b', 'd']) {
+            await seedFeedItem('feed-a', {guid, date: dateAt(1)})
+        }
+
+        const seen: string[] = []
+        let cursor = null
+        do {
+            const page: Awaited<ReturnType<typeof getFeedItems>> = await getFeedItems(db, {limit: 2, cursor})
+            seen.push(...guids(page.items))
+            cursor = page.nextCursor ? decodeCursor(page.nextCursor) : null
+        } while (cursor)
+        expect(seen).toEqual(['e', 'd', 'c', 'b', 'a'])
+    })
+
+    test('pages through undated items, after the dated ones newest first and before them oldest first', async () => {
+        await seedFeed({guid: 'feed-a'})
+        await seedFeedItem('feed-a', {guid: 'dated-1', date: dateAt(1)})
+        await seedFeedItem('feed-a', {guid: 'dated-2', date: dateAt(2)})
+        await seedFeedItem('feed-a', {guid: 'none-a', date: null})
+        await seedFeedItem('feed-a', {guid: 'none-b', date: null})
+
+        const all = async (sortOrder: 'asc' | 'desc') => {
+            const seen: string[] = []
+            let cursor = null
+            do {
+                const page: Awaited<ReturnType<typeof getFeedItems>> = await getFeedItems(db, {limit: 1, cursor, sortOrder})
+                seen.push(...guids(page.items))
+                cursor = page.nextCursor ? decodeCursor(page.nextCursor) : null
+            } while (cursor)
+            return seen
+        }
+        expect(await all('desc')).toEqual(['dated-2', 'dated-1', 'none-b', 'none-a'])
+        expect(await all('asc')).toEqual(['none-a', 'none-b', 'dated-1', 'dated-2'])
     })
 })
 
@@ -315,7 +390,7 @@ describe('getFeedItemsForFeed', () => {
         await seedFeedItem('feed-a', {guid: 'done', date: dateAt(2), finished: true})
         await seedFeedItem('feed-b', {guid: 'other', date: dateAt(0)})
 
-        const items = await getFeedItemsForFeed(db, 'feed-a')
+        const items = (await getFeedItemsForFeed(db, 'feed-a')).items
         expect(items[0]).toBeInstanceOf(ServerFeedItem)
         expect(guids(items)).toEqual(['old', 'new'])
     })
@@ -325,7 +400,7 @@ describe('getFeedItemsForFeed', () => {
         await seedFeedItem('feed-a', {guid: 'open', date: dateAt(1)})
         await seedFeedItem('feed-a', {guid: 'done', date: dateAt(2), finished: true})
 
-        expect(guids(await getFeedItemsForFeed(db, 'feed-a', {includeFinished: true}))).toEqual(['open', 'done'])
+        expect(guids((await getFeedItemsForFeed(db, 'feed-a', {includeFinished: true})).items)).toEqual(['open', 'done'])
     })
 
     test('supports descending order', async () => {
@@ -333,7 +408,7 @@ describe('getFeedItemsForFeed', () => {
         await seedFeedItem('feed-a', {guid: 'old', date: dateAt(1)})
         await seedFeedItem('feed-a', {guid: 'new', date: dateAt(2)})
 
-        expect(guids(await getFeedItemsForFeed(db, 'feed-a', {sortOrder: 'desc'}))).toEqual(['new', 'old'])
+        expect(guids((await getFeedItemsForFeed(db, 'feed-a', {sortOrder: 'desc'})).items)).toEqual(['new', 'old'])
     })
 
     test('applies limit and offset', async () => {
@@ -342,13 +417,28 @@ describe('getFeedItemsForFeed', () => {
             await seedFeedItem('feed-a', {guid: `i${i}`, date: dateAt(i)})
         }
 
-        expect(guids(await getFeedItemsForFeed(db, 'feed-a', {limit: 2}))).toEqual(['i1', 'i2'])
-        expect(guids(await getFeedItemsForFeed(db, 'feed-a', {limit: 2, offset: 2}))).toEqual(['i3', 'i4'])
-        expect(guids(await getFeedItemsForFeed(db, 'feed-a', {offset: 4}))).toEqual(['i5'])
+        expect(guids((await getFeedItemsForFeed(db, 'feed-a', {limit: 2})).items)).toEqual(['i1', 'i2'])
+        expect(guids((await getFeedItemsForFeed(db, 'feed-a', {limit: 2, offset: 2})).items)).toEqual(['i3', 'i4'])
+        expect(guids((await getFeedItemsForFeed(db, 'feed-a', {offset: 4})).items)).toEqual(['i5'])
+    })
+
+    test('pages by cursor in either order', async () => {
+        await seedFeed({guid: 'feed-a'})
+        await seedFeed({guid: 'feed-b'})
+        for (let i = 1; i <= 3; i++) {
+            await seedFeedItem('feed-a', {guid: `i${i}`, date: dateAt(i)})
+        }
+        await seedFeedItem('feed-b', {guid: 'other', date: dateAt(2)})
+
+        const asc = await getFeedItemsForFeed(db, 'feed-a', {limit: 2})
+        expect(guids((await getFeedItemsForFeed(db, 'feed-a', {limit: 2, cursor: decodeCursor(asc.nextCursor!)})).items)).toEqual(['i3'])
+        const desc = await getFeedItemsForFeed(db, 'feed-a', {limit: 2, sortOrder: 'desc'})
+        expect(guids(desc.items)).toEqual(['i3', 'i2'])
+        expect(guids((await getFeedItemsForFeed(db, 'feed-a', {limit: 2, sortOrder: 'desc', cursor: decodeCursor(desc.nextCursor!)})).items)).toEqual(['i1'])
     })
 
     test('returns an empty list for an unknown feed', async () => {
-        expect(await getFeedItemsForFeed(db, 'nope')).toEqual([])
+        expect((await getFeedItemsForFeed(db, 'nope')).items).toEqual([])
     })
 })
 
@@ -504,7 +594,7 @@ describe('getBookmarkedFeedItems', () => {
         await seedFeedItem('feed-a', {guid: 'plain', bookmarked: false})
         await seedFeedItem('feed-b', {guid: 'marked-inactive', bookmarked: true})
 
-        const items = await getBookmarkedFeedItems(db)
+        const items = (await getBookmarkedFeedItems(db)).items
         expect(items[0]).toBeInstanceOf(ServerFeedItem)
         expect(guids(items).sort()).toEqual(['marked', 'marked-done', 'marked-inactive'])
     })
@@ -512,7 +602,7 @@ describe('getBookmarkedFeedItems', () => {
     test('returns an empty list when nothing is bookmarked', async () => {
         await seedFeed({guid: 'feed-a'})
         await seedFeedItem('feed-a')
-        expect(await getBookmarkedFeedItems(db)).toEqual([])
+        expect((await getBookmarkedFeedItems(db)).items).toEqual([])
     })
 
     test('pages newest first, 20 at a time by default', async () => {
@@ -521,11 +611,21 @@ describe('getBookmarkedFeedItems', () => {
             await seedFeedItem('feed-a', {guid: `marked-${i}`, bookmarked: true, date: dateAt(i)})
         }
 
-        const firstPage = await getBookmarkedFeedItems(db)
+        const firstPage = (await getBookmarkedFeedItems(db)).items
         expect(firstPage).toHaveLength(20)
         expect(guids(firstPage).slice(0, 2)).toEqual(['marked-21', 'marked-20'])
 
-        expect(guids(await getBookmarkedFeedItems(db, {limit: 3, offset: 20}))).toEqual(['marked-1', 'marked-0'])
+        expect(guids((await getBookmarkedFeedItems(db, {limit: 3, offset: 20})).items)).toEqual(['marked-1', 'marked-0'])
+    })
+
+    test('pages by cursor', async () => {
+        await seedFeed({guid: 'feed-a'})
+        for (let i = 0; i < 3; i++) {
+            await seedFeedItem('feed-a', {guid: `marked-${i}`, bookmarked: true, date: dateAt(i)})
+        }
+        const first = await getBookmarkedFeedItems(db, {limit: 2})
+        expect(guids(first.items)).toEqual(['marked-2', 'marked-1'])
+        expect(guids((await getBookmarkedFeedItems(db, {limit: 2, cursor: decodeCursor(first.nextCursor!)})).items)).toEqual(['marked-0'])
     })
 })
 
@@ -572,6 +672,57 @@ describe('updateFeedItem', () => {
         await seedFeedItem('feed-a', {guid: 'item-a', finished: true, progress: 7, bookmarked: true})
         await updateFeedItem(db, 'item-a', {})
         expect(await row('item-a')).toEqual({finished: 1, progress: 7, bookmarked: 1})
+    })
+
+    test('returns the item\'s version, bumped only when a value changed', async () => {
+        await seedFeed({guid: 'feed-a'})
+        await seedFeedItem('feed-a', {guid: 'item-a', progress: 7})
+        await setUpdatedAt('item-a', OLD)
+
+        expect(await updateFeedItem(db, 'item-a', {progress: 7})).toBe(OLD)
+        const bumped = await updateFeedItem(db, 'item-a', {progress: 8})
+        expect(bumped! > OLD).toBe(true)
+        expect(await updatedAt('item-a')).toBe(bumped)
+    })
+
+    test('returns null for an unknown item', async () => {
+        expect(await updateFeedItem(db, 'nope', {finished: true})).toBeNull()
+    })
+})
+
+describe('feed_item.updated_at', () => {
+    test('is stamped on insert', async () => {
+        await seedFeed({guid: 'feed-a'})
+        const before = new Date().toISOString()
+        await seedFeedItem('feed-a', {guid: 'item-a'})
+        const stamped = await updatedAt('item-a')
+        expect(stamped).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/)
+        expect(stamped >= before.slice(0, 19)).toBe(true)
+        expect((await ServerFeedItem.get(db, 'item-a'))!.updated_at).toBe(stamped)
+    })
+
+    test('an ingest upsert of an unchanged item leaves it alone', async () => {
+        await seedFeed({guid: 'feed-a'})
+        const item = await seedFeedItem('feed-a', {guid: 'item-a', date: dateAt(1)})
+        await setUpdatedAt('item-a', OLD)
+
+        await item.persistTo(db)
+        expect(await updatedAt('item-a')).toBe(OLD)
+
+        item.title = 'Retitled'
+        await item.persistTo(db)
+        expect(await updatedAt('item-a') > OLD).toBe(true)
+    })
+
+    test('a change to internal columns alone leaves it alone', async () => {
+        await seedFeed({guid: 'feed-a'})
+        await seedFeedItem('feed-a', {guid: 'item-a'})
+        await setUpdatedAt('item-a', OLD)
+        await db.prepare("UPDATE feed_item SET content_hash = 'x', summary_source_hash = 'y' WHERE guid = 'item-a'").run()
+        expect(await updatedAt('item-a')).toBe(OLD)
+
+        await db.prepare("UPDATE feed_item SET summary = 'Short.' WHERE guid = 'item-a'").run()
+        expect(await updatedAt('item-a') > OLD).toBe(true)
     })
 })
 

@@ -3,13 +3,13 @@ import {afterEach, describe, expect, it, vi} from 'vitest'
 import client from '../client.ts'
 import {useFeedItemStore} from '../stores/feeditems.ts'
 import {useFeedStore} from '../stores/feeds.ts'
-import {err, makeFeed, makeFullItem, ok, stubClient, mountApp} from '../testing/helpers.ts'
+import {err, makeFeed, makeFullItem, ok, okPage, stubClient, mountApp} from '../testing/helpers.ts'
 import HomePage from './HomePage.vue'
 
 afterEach(() => vi.restoreAllMocks())
 
 async function mountHome(recent: ReturnType<typeof makeFullItem>[] = []) {
-    stubClient('getFeedItems', ok(recent))
+    stubClient('getFeedItems', okPage(recent))
     const mounted = await mountApp(HomePage)
     await flushPromises()
     return mounted
@@ -73,7 +73,7 @@ describe('recent unread items', () => {
         expect(wrapper.text()).not.toContain('inbox zero')
 
         const item = makeFullItem({title: 'Recovered Item'})
-        stubClient('getFeedItems', ok([item]))
+        stubClient('getFeedItems', okPage([item]))
         await wrapper.findAll('button').find(b => b.text() === 'Retry')!.trigger('click')
         await flushPromises()
         expect(wrapper.text()).toContain('Recovered Item')

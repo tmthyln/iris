@@ -3,7 +3,7 @@ import {IDBFactory} from 'fake-indexeddb'
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
 import client from './client.ts'
 import {useFeedStore} from './stores/feeds.ts'
-import {err, makeFeed, makeItem, ok, stubClient, mountApp} from './testing/helpers.ts'
+import {err, makeFeed, makeItem, ok, okPage, stubClient, mountApp} from './testing/helpers.ts'
 import App from './App.vue'
 
 beforeEach(() => {
@@ -11,7 +11,7 @@ beforeEach(() => {
     localStorage.clear()
     stubClient('getFeeds', ok([makeFeed()]))
     stubClient('getQueue', ok([makeItem()]))
-    stubClient('getFeedItems', ok([]))                                  // SidePanel bookmarks
+    stubClient('getFeedItems', okPage([]))                                  // SidePanel bookmarks
     stubClient('getNotifications', ok({items: [], unreadCount: 0}))     // NotificationBell
 })
 afterEach(() => {

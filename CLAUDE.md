@@ -192,10 +192,10 @@ Conventions for Worker tests (`src/services/testing/fixtures.ts` has the helpers
 GET    /api/feed                  - List all feeds
 POST   /api/feed                  - Add new feed
 GET    /api/feed/:guid            - Get single feed
-GET    /api/feed/:guid/feeditem   - Get feed items
-GET    /api/feeditem              - List recent/bookmarked items
+GET    /api/feed/:guid/feeditem   - Get feed items (a cursor page, see below)
+GET    /api/feeditem              - List recent/bookmarked items (a cursor page)
 GET    /api/feeditem/:guid        - Get single item
-PATCH  /api/feeditem/:guid        - Update item (bookmark, progress, finished)
+PATCH  /api/feeditem/:guid        - Update item (bookmark, progress, finished); answers {updated_at}
 GET    /api/queue                 - Get queue items
 POST   /api/queue                 - Add to queue
 PATCH  /api/queue                 - Move queue item
@@ -204,6 +204,8 @@ DELETE /api/queue/:guid           - Remove from queue
 POST   /api/command/refresh-all-feeds - Trigger manual refresh
 POST   /api/client-log            - Frontend error reports (logged, not stored)
 ```
+
+Item lists page by keyset cursor on `(date, guid)` (`src/services/utils/cursor.ts`): they answer `{items, next_cursor}`, and the client passes `next_cursor` back as `cursor` (opaque base64url; `next_cursor` is null on the last page). A request with `offset` and no `cursor` gets the old bare array, for installed PWAs still running a shell from before cursors; drop that once they have all updated. Search still pages by offset (it orders by FTS rank). Every item carries `updated_at` (ISO UTC with milliseconds), maintained by the triggers in migration 0016 only when a column the client sees changes (ingest's upserts rewrite unchanged rows every refresh); of two copies of an item, the larger `updated_at` is newer. Never write it from code.
 
 ## Key Patterns
 

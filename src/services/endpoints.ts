@@ -49,6 +49,7 @@ import {fanOutPushWithContext, loadPushFanOutContext} from "./utils/push";
 import {getQueue} from "./queue";
 import {failIfOrphaned, servePinnedAudio, TRANSCRIPT_DEFAULT_MODEL, transcriptInstanceId, type TranscribeParams} from "./transcription";
 import {dispatchTasks} from "./tasks";
+import {decodeCursor} from './utils/cursor'
 import {log, sanitizeId, traced, withLogContext} from "./utils/log";
 
 type Bindings = {Bindings: Env}
@@ -84,6 +85,42 @@ function queryInt(value: string | string[] | undefined): number | undefined {
 function queryBool(value: string | string[] | undefined): boolean | undefined {
     const raw = queryValue(value)
     return raw === 'true' ? true : raw === 'false' ? false : undefined
+}
+
+const MAX_PAGE_SIZE = 100
+
+interface PageQuery {
+    limit?: number
+    /** Deprecated: clients from before cursors page by offset and get a bare array back. */
+    offset?: number
+    /** Opaque; from a previous page's `next_cursor`. */
+    cursor?: string
+}
+
+/**
+ * Paging parameters of an item list, or null when the cursor is not one this
+ * server issued. Keys stay optional (and the cursor a string) so the client's
+ * inferred query type matches what it sends.
+ */
+function pageQuery(value: Record<string, string | string[]>): PageQuery | null {
+    const cursor = queryValue(value.cursor) || undefined
+    if (cursor && !decodeCursor(cursor)) return null
+    const limit = Math.min(Math.max(queryInt(value.limit) ?? 20, 1), MAX_PAGE_SIZE)
+    return {limit, offset: queryInt(value.offset), cursor}
+}
+
+function pageOptions(query: PageQuery) {
+    return {limit: query.limit, offset: query.offset, cursor: query.cursor ? decodeCursor(query.cursor) : null}
+}
+
+/**
+ * The response for a page of items: `{items, next_cursor}`, or the bare array
+ * old clients expect when they paged by offset.
+ */
+function pageResponse(c: Context<Bindings>, query: PageQuery, page: {items: ServerFeedItem[], nextCursor: string | null}) {
+    const items = page.items.map(item => new ClientFeedItem(item))
+    if (query.offset !== undefined && !query.cursor) return c.json(items, 200)
+    return c.json({items, next_cursor: page.nextCursor}, 200)
 }
 
 function optionalString(value: unknown): string | undefined {
@@ -257,26 +294,24 @@ const feedRoutes = new Hono<Bindings>()
         await updateFeed(c.env.DB, c.req.param('guid'), c.req.valid('json'))
         return c.body(null, 200)
     })
-    .get('/feed/:guid/feeditem', validator('query', (value): {include_finished?: boolean, sort_order?: 'asc' | 'desc', limit?: number, offset?: number} => {
-        const sortOrder = queryValue(value.sort_order)
+    .get('/feed/:guid/feeditem', validator('query', (value, c) => {
+        const page = pageQuery(value)
+        if (!page) return apiError(c, 400, 'Invalid cursor')
+        const rawSortOrder = queryValue(value.sort_order)
+        const sortOrder: 'asc' | 'desc' | undefined = rawSortOrder === 'asc' || rawSortOrder === 'desc' ? rawSortOrder : undefined
         return {
+            ...page,
             include_finished: queryBool(value.include_finished),
-            sort_order: sortOrder === 'asc' || sortOrder === 'desc' ? sortOrder : undefined,
-            limit: queryInt(value.limit),
-            offset: queryInt(value.offset),
+            sort_order: sortOrder,
         }
     }), async (c) => {
-        const feedGuid = c.req.param('guid')
-        const {include_finished, sort_order, limit, offset} = c.req.valid('query')
-
-        const feedItems = await getFeedItemsForFeed(c.env.DB, feedGuid, {
-            includeFinished: include_finished,
-            sortOrder: sort_order,
-            limit,
-            offset,
+        const query = c.req.valid('query')
+        const page = await getFeedItemsForFeed(c.env.DB, c.req.param('guid'), {
+            ...pageOptions(query),
+            includeFinished: query.include_finished,
+            sortOrder: query.sort_order,
         })
-
-        return c.json(feedItems.map(item => new ClientFeedItem(item)), 200)
+        return pageResponse(c, query, page)
     })
 
 /******************************************************************************
@@ -284,22 +319,16 @@ const feedRoutes = new Hono<Bindings>()
  *****************************************************************************/
 
 const feedItemRoutes = new Hono<Bindings>()
-    .get('/feeditem', validator('query', (value): {bookmarked?: boolean, limit?: number, offset?: number} => ({
-        bookmarked: queryBool(value.bookmarked),
-        limit: queryInt(value.limit),
-        offset: queryInt(value.offset),
-    })), async (c) => {
-        const db = c.env.DB;
-        const {bookmarked, limit = 20, offset = 0} = c.req.valid('query')
-
-        let feedItems
-        if (bookmarked) {
-            feedItems = await getBookmarkedFeedItems(db, {limit, offset})
-        } else {
-            feedItems = await getFeedItems(db, {limit, offset})
-        }
-
-        return c.json(feedItems.map(item => new ClientFeedItem(item)), 200)
+    .get('/feeditem', validator('query', (value, c) => {
+        const page = pageQuery(value)
+        if (!page) return apiError(c, 400, 'Invalid cursor')
+        return {...page, bookmarked: queryBool(value.bookmarked)}
+    }), async (c) => {
+        const query = c.req.valid('query')
+        const page = query.bookmarked
+            ? await getBookmarkedFeedItems(c.env.DB, pageOptions(query))
+            : await getFeedItems(c.env.DB, pageOptions(query))
+        return pageResponse(c, query, page)
     })
     .get('/feeditem/:guid', async (c) => {
         const guid = c.req.param('guid')
@@ -488,8 +517,10 @@ const feedItemRoutes = new Hono<Bindings>()
         if ('bookmarked' in value) update.bookmarked = Boolean(value.bookmarked)
         return update
     }), async (c) => {
-        await updateFeedItem(c.env.DB, c.req.param('guid'), c.req.valid('json'))
-        return c.body(null, 200)
+        const guid = c.req.param('guid')
+        const updatedAt = await updateFeedItem(c.env.DB, guid, c.req.valid('json'))
+        if (updatedAt === null) return apiError(c, 404, `No feed item found with guid: ${guid}`)
+        return c.json({updated_at: updatedAt}, 200)
     })
 
 /******************************************************************************

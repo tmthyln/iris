@@ -1,7 +1,7 @@
 import {createPinia, setActivePinia} from 'pinia'
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
 import client from '../client.ts'
-import {err, makeFullItem, makeItem, ok, stubClient, stubClientPending} from '../testing/helpers.ts'
+import {err, makeFullItem, makeItem, ok, okPage, stubClient, stubClientPending} from '../testing/helpers.ts'
 import {IDBFactory} from 'fake-indexeddb'
 import {useDownloadStore} from './downloads.ts'
 import {useFeedItemStore} from './feeditems.ts'
@@ -322,7 +322,7 @@ describe('finished and bookmarks changed offline', () => {
         await store.bookmarkItem(item)
 
         const modify = stubClient('modifyFeedItem', ok(undefined)).mockClear()
-        const list = stubClient('getFeedItems', ok([makeFullItem({guid: item.guid, bookmarked: true})]))
+        const list = stubClient('getFeedItems', okPage([makeFullItem({guid: item.guid, bookmarked: true})]))
         await store.loadBookmarkedItems()
         expect(modify).toHaveBeenCalledWith(item.guid, {bookmarked: true})
         expect(modify.mock.invocationCallOrder[0]).toBeLessThan(list.mock.invocationCallOrder[0])
@@ -345,7 +345,7 @@ describe('the saved bookmarked list', () => {
 
     it('is saved on load, without full content, and shown when a later load fails', async () => {
         const items = [makeFullItem({bookmarked: true, encoded_content: '<p>long</p>'}), makeFullItem({bookmarked: true})]
-        stubClient('getFeedItems', ok(items))
+        stubClient('getFeedItems', okPage(items))
         await useFeedItemStore().loadBookmarkedItems()
 
         // The next page load, offline.
@@ -369,7 +369,7 @@ describe('the saved bookmarked list', () => {
         const loading = store.loadBookmarkedItems()
         expect(store.bookmarkedItems.map(i => i.guid)).toEqual([saved.guid])
         await vi.waitFor(() => expect(vi.mocked(client.getFeedItems)).toHaveBeenCalled())
-        resolve(ok([fresh]))
+        resolve(okPage([fresh]))
         await loading
         expect(store.bookmarkedItems.map(i => i.guid)).toEqual([fresh.guid])
     })
@@ -398,7 +398,7 @@ describe('the saved bookmarked list', () => {
 describe('bookmarked list loading', () => {
     it('loads bookmarked previews into the cache', async () => {
         const items = [makeFullItem({bookmarked: true}), makeFullItem({bookmarked: true})]
-        stubClient('getFeedItems', ok(items))
+        stubClient('getFeedItems', okPage(items))
         const store = useFeedItemStore()
 
         await store.loadBookmarkedItems()
@@ -409,7 +409,7 @@ describe('bookmarked list loading', () => {
     })
 
     it('is a no-op once loaded', async () => {
-        stubClient('getFeedItems', ok([]))
+        stubClient('getFeedItems', okPage([]))
         const store = useFeedItemStore()
         await store.loadBookmarkedItems()
         await store.loadBookmarkedItems()
@@ -423,7 +423,7 @@ describe('bookmarked list loading', () => {
         expect(store.bookmarkedLoadState).toBe('error')
 
         const items = [makeFullItem({bookmarked: true})]
-        stubClient('getFeedItems', ok(items))
+        stubClient('getFeedItems', okPage(items))
         await store.loadBookmarkedItems()   // guard lets an errored load retry
         expect(store.bookmarkedLoadState).toBe('loaded')
         expect(store.bookmarkedItems).toEqual(items)
@@ -432,7 +432,7 @@ describe('bookmarked list loading', () => {
 
 describe('bookmarked list paging', () => {
     it('a short first page means no more bookmarks', async () => {
-        stubClient('getFeedItems', ok([makeFullItem({bookmarked: true})]))
+        stubClient('getFeedItems', okPage([makeFullItem({bookmarked: true})]))
         const store = useFeedItemStore()
         await store.loadBookmarkedItems()
         expect(store.bookmarkedHasMore).toBe(false)
@@ -443,15 +443,15 @@ describe('bookmarked list paging', () => {
 
     it('loadMoreBookmarkedItems appends the next page, skipping duplicates', async () => {
         const firstPage = Array.from({length: 20}, () => makeFullItem({bookmarked: true}))
-        stubClient('getFeedItems', ok(firstPage))
+        stubClient('getFeedItems', okPage(firstPage, 'c1'))
         const store = useFeedItemStore()
         await store.loadBookmarkedItems()
         expect(store.bookmarkedHasMore).toBe(true)
 
         const nextPage = [firstPage[19], makeFullItem({bookmarked: true})]
-        stubClient('getFeedItems', ok(nextPage))
+        stubClient('getFeedItems', okPage(nextPage))
         await store.loadMoreBookmarkedItems()
-        expect(vi.mocked(client.getFeedItems)).toHaveBeenLastCalledWith({bookmarked: true, limit: 20, offset: 20})
+        expect(vi.mocked(client.getFeedItems)).toHaveBeenLastCalledWith({bookmarked: true, limit: 20, cursor: 'c1'})
         expect(store.bookmarked).toHaveLength(21)
         expect(store.bookmarkedHasMore).toBe(false)
         expect(store.bookmarkedLoadState).toBe('loaded')
@@ -459,7 +459,7 @@ describe('bookmarked list paging', () => {
 
     it('a failed page keeps the list and allows a retry', async () => {
         const firstPage = Array.from({length: 20}, () => makeFullItem({bookmarked: true}))
-        stubClient('getFeedItems', ok(firstPage))
+        stubClient('getFeedItems', okPage(firstPage, 'c1'))
         const store = useFeedItemStore()
         await store.loadBookmarkedItems()
 
@@ -474,7 +474,7 @@ describe('bookmarked list paging', () => {
 describe('recent list loading', () => {
     it('loads the first page and tracks whether more may exist', async () => {
         const fullPage = Array.from({length: 20}, () => makeFullItem())
-        stubClient('getFeedItems', ok(fullPage))
+        stubClient('getFeedItems', okPage(fullPage, 'c1'))
         const store = useFeedItemStore()
 
         await store.loadRecentUnreadItems()
@@ -484,8 +484,8 @@ describe('recent list loading', () => {
         expect(store.recentLoadState).toBe('loaded')
     })
 
-    it('a short first page means no more items', async () => {
-        stubClient('getFeedItems', ok([makeFullItem()]))
+    it('a page without a next cursor means no more items', async () => {
+        stubClient('getFeedItems', okPage([makeFullItem()]))
         const store = useFeedItemStore()
         await store.loadRecentUnreadItems()
         expect(store.recentHasMore).toBe(false)
@@ -493,20 +493,20 @@ describe('recent list loading', () => {
 
     it('loadMoreRecentItems appends the next page, skipping duplicates', async () => {
         const firstPage = Array.from({length: 20}, () => makeFullItem())
-        stubClient('getFeedItems', ok(firstPage))
+        stubClient('getFeedItems', okPage(firstPage, 'c1'))
         const store = useFeedItemStore()
         await store.loadRecentUnreadItems()
 
         const nextPage = [firstPage[19], makeFullItem(), makeFullItem()]
-        stubClient('getFeedItems', ok(nextPage))
+        stubClient('getFeedItems', okPage(nextPage))
         await store.loadMoreRecentItems()
-        expect(vi.mocked(client.getFeedItems)).toHaveBeenLastCalledWith({limit: 20, offset: 20})
+        expect(vi.mocked(client.getFeedItems)).toHaveBeenLastCalledWith({limit: 20, cursor: 'c1'})
         expect(store.recent).toHaveLength(22)   // duplicate skipped
-        expect(store.recentHasMore).toBe(false) // short page
+        expect(store.recentHasMore).toBe(false) // no next cursor
     })
 
     it('loadMoreRecentItems is a no-op when there is nothing more', async () => {
-        stubClient('getFeedItems', ok([makeFullItem()]))
+        stubClient('getFeedItems', okPage([makeFullItem()]))
         const store = useFeedItemStore()
         await store.loadRecentUnreadItems()
 
@@ -523,18 +523,18 @@ describe('recent list loading', () => {
 
     it('reloadRecentItems replaces the list even when already loaded', async () => {
         const firstLoad = [makeFullItem()]
-        stubClient('getFeedItems', ok(firstLoad))
+        stubClient('getFeedItems', okPage(firstLoad))
         const store = useFeedItemStore()
         await store.loadRecentUnreadItems()
 
         const secondLoad = [makeFullItem(), makeFullItem()]
-        stubClient('getFeedItems', ok(secondLoad))
+        stubClient('getFeedItems', okPage(secondLoad))
         await store.reloadRecentItems()
         expect(store.recentItems).toEqual(secondLoad)
     })
 
     it('refreshRecentIfStale reloads only failed or stale data', async () => {
-        stubClient('getFeedItems', ok([makeFullItem()]))
+        stubClient('getFeedItems', okPage([makeFullItem()]))
         const store = useFeedItemStore()
         await store.loadRecentUnreadItems()
 
@@ -547,7 +547,7 @@ describe('recent list loading', () => {
 
     it('recentItems maps guids through the cache', async () => {
         const items = [makeFullItem(), makeFullItem()]
-        stubClient('getFeedItems', ok(items))
+        stubClient('getFeedItems', okPage(items))
         const store = useFeedItemStore()
         await store.loadRecentUnreadItems()
         expect(store.recentItems).toEqual(items)
@@ -593,18 +593,18 @@ describe('list membership', () => {
         expect(store.bookmarkedItems).toEqual([])
     })
 
-    it('pages the recent list from the number of unread items shown', async () => {
+    it('pages the recent list from the last page\'s cursor, whatever was finished since', async () => {
         const items = Array.from({length: 20}, () => makeFullItem())
-        stubClient('getFeedItems', ok(items))
+        stubClient('getFeedItems', okPage(items, 'after-20'))
         const store = useFeedItemStore()
         await store.reloadRecentItems()
         stubClient('modifyFeedItem', ok(undefined))
         await store.markItemAsComplete(store.recentItems[0])
         await store.markItemAsComplete(store.recentItems[0])
 
-        const more = stubClient('getFeedItems', ok([])).mockClear()
+        const more = stubClient('getFeedItems', okPage([])).mockClear()
         await store.loadMoreRecentItems()
-        expect(more).toHaveBeenCalledExactlyOnceWith({limit: 20, offset: 18})
+        expect(more).toHaveBeenCalledExactlyOnceWith({limit: 20, cursor: 'after-20'})
     })
 
     it('hides items finished offline from a list the server sends back', async () => {
@@ -614,7 +614,7 @@ describe('list membership', () => {
         await store.markItemAsComplete(read)
 
         // Still unread on the server (or in the service worker's copy).
-        stubClient('getFeedItems', ok([{...read}, unread]))
+        stubClient('getFeedItems', okPage([{...read}, unread]))
         await store.reloadRecentItems()
         expect(store.recentItems.map(i => i.guid)).toEqual([unread.guid])
     })
@@ -624,15 +624,16 @@ describe('offline copies from the service worker', () => {
     beforeEach(() => localStorage.clear())
 
     const cached = <T>(data: T) => ({ok: true as const, status: 200, data, fromCache: true as const})
+    const cachedPage = <T>(items: T[]) => cached({items, nextCursor: null})
 
     it('marks the recent list as an offline copy, stale until a live load', async () => {
         const store = useFeedItemStore()
-        stubClient('getFeedItems', cached([makeFullItem()]))
+        stubClient('getFeedItems', cachedPage([makeFullItem()]))
         await store.reloadRecentItems()
         expect(store.recentFromCache).toBe(true)
         expect(store.recentLoadedAt).toBeNull()
 
-        const live = stubClient('getFeedItems', ok([makeFullItem()])).mockClear()
+        const live = stubClient('getFeedItems', okPage([makeFullItem()])).mockClear()
         await store.refreshRecentIfStale(60_000)
         expect(live).toHaveBeenCalledOnce()
         expect(store.recentFromCache).toBe(false)
@@ -641,11 +642,11 @@ describe('offline copies from the service worker', () => {
 
     it('loads the bookmarked list again over an offline copy', async () => {
         const store = useFeedItemStore()
-        stubClient('getFeedItems', cached([makeFullItem({bookmarked: true})]))
+        stubClient('getFeedItems', cachedPage([makeFullItem({bookmarked: true})]))
         await store.loadBookmarkedItems()
         expect(store.bookmarkedFromCache).toBe(true)
 
-        const live = stubClient('getFeedItems', ok([])).mockClear()
+        const live = stubClient('getFeedItems', okPage([])).mockClear()
         await store.loadBookmarkedItems()
         expect(live).toHaveBeenCalledOnce()
         expect(store.bookmarkedFromCache).toBe(false)

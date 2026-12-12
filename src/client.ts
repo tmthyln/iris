@@ -182,6 +182,23 @@ function unwrapItems<T>(result: ApiResult<{items: T[]}>): ApiResult<T[]> {
     return result.ok ? {...result, data: result.data.items} : result
 }
 
+/**
+ * A cursor page of items. The list endpoints answer with a bare array only to
+ * clients that page by offset, which this one never does; one is still
+ * handled, as a last page.
+ */
+function asPage<T>(result: ApiResult<T[] | {items: T[], next_cursor: string | null}>): ApiResult<ItemPage<T>> {
+    if (!result.ok) return result
+    const data = result.data
+    return {...result, data: Array.isArray(data) ? {items: data, nextCursor: null} : {items: data.items, nextCursor: data.next_cursor}}
+}
+
+export interface ItemPage<T> {
+    items: T[]
+    /** Pass as `cursor` for the page after this one; null on the last page. */
+    nextCursor: string | null
+}
+
 // hc substitutes path params verbatim, and feed/item GUIDs are often URLs.
 const param = (value: string) => encodeURIComponent(value)
 
@@ -193,11 +210,17 @@ interface PageOptions {
     offset?: number
 }
 
-interface GetFeedItemsOptions extends PageOptions {
+interface CursorOptions {
+    limit?: number
+    /** A previous page's `nextCursor`; the first page when absent. */
+    cursor?: string | null
+}
+
+interface GetFeedItemsOptions extends CursorOptions {
     bookmarked?: boolean
 }
 
-interface GetFeedFeedItemsOptions extends PageOptions {
+interface GetFeedFeedItemsOptions extends CursorOptions {
     includeFinished?: boolean
     sortOrder?: 'asc' | 'desc'
 }
@@ -214,11 +237,11 @@ const client = {
     modifyFeed(feedGuid: string, updateData: FeedUpdate) {
         return request(o => rpc.api.feed[':guid'].$patch({param: {guid: param(feedGuid)}, json: updateData}, o), {parse: 'none'})
     },
-    getFeedFeedItems(feedGuid: string, {includeFinished, sortOrder, limit, offset}: GetFeedFeedItemsOptions = {}) {
-        return request(o => rpc.api.feed[':guid'].feeditem.$get({
+    async getFeedFeedItems(feedGuid: string, {includeFinished, sortOrder, limit, cursor}: GetFeedFeedItemsOptions = {}) {
+        return asPage(await request(o => rpc.api.feed[':guid'].feeditem.$get({
             param: {guid: param(feedGuid)},
-            query: {include_finished: includeFinished, sort_order: sortOrder, limit, offset},
-        }, o))
+            query: {include_finished: includeFinished, sort_order: sortOrder, limit, cursor: cursor ?? undefined},
+        }, o)))
     },
     getFeedItem(itemGuid: string) {
         return request(o => rpc.api.feeditem[':guid'].$get({param: {guid: param(itemGuid)}}, o))
@@ -226,8 +249,8 @@ const client = {
     getAdjacentFeedItems(itemGuid: string) {
         return request(o => rpc.api.feeditem[':guid'].adjacent.$get({param: {guid: param(itemGuid)}}, o))
     },
-    getFeedItems({bookmarked, limit, offset = 0}: GetFeedItemsOptions = {}) {
-        return request(o => rpc.api.feeditem.$get({query: {bookmarked: bookmarked || undefined, limit, offset}}, o))
+    async getFeedItems({bookmarked, limit, cursor}: GetFeedItemsOptions = {}) {
+        return asPage(await request(o => rpc.api.feeditem.$get({query: {bookmarked: bookmarked || undefined, limit, cursor: cursor ?? undefined}}, o)))
     },
     modifyFeedItem(itemGuid: string, updateData: FeedItemUpdate) {
         return request(o => rpc.api.feeditem[':guid'].$patch({param: {guid: param(itemGuid)}, json: updateData}, o), {parse: 'none'})

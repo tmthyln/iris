@@ -134,20 +134,23 @@ const visibleFeedItems = computed(() =>
     showFinished.value ? feedItems.value : feedItems.value.filter(item => !item.finished)
 )
 const isFetching = ref(false)
+/** Where the next page starts; null once the last page is in. */
+const nextCursor = ref<string | null>(null)
 const hasMore = ref(true)
 
-async function fetchPage(offset: number) {
+async function fetchPage(cursor: string | null) {
     isFetching.value = true
     const result = await client.getFeedFeedItems(props.guid, {
         includeFinished: showFinished.value,
         sortOrder: sortAscending.value ? 'asc' : 'desc',
         limit: PAGE_SIZE,
-        offset,
+        cursor,
     })
     isFetching.value = false
     if (result.ok) {
-        hasMore.value = result.data.length >= PAGE_SIZE
-        return result.data
+        nextCursor.value = result.data.nextCursor
+        hasMore.value = result.data.nextCursor !== null
+        return result.data.items
     }
     return []
 }
@@ -155,12 +158,12 @@ async function fetchPage(offset: number) {
 async function loadInitialPage() {
     feedItems.value = []
     hasMore.value = true
-    feedItems.value = await fetchPage(0)
+    feedItems.value = await fetchPage(null)
 }
 
 async function loadMore() {
     if (isFetching.value || !hasMore.value) return
-    const data = await fetchPage(feedItems.value.length)
+    const data = await fetchPage(nextCursor.value)
     feedItems.value.push(...data)
 }
 
