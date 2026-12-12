@@ -1,5 +1,6 @@
 import {flushPromises, type VueWrapper} from '@vue/test-utils'
 import {afterEach, describe, expect, it, vi} from 'vitest'
+import {reactive} from 'vue'
 import client from '../client.ts'
 import {useDownloadStore} from '../stores/downloads.ts'
 import {useFeedStore} from '../stores/feeds.ts'
@@ -19,7 +20,8 @@ function button(wrapper: VueWrapper, icon: string) {
 
 function podcastSetup(itemOverrides = {}) {
     const feed = makeFeed({type: 'podcast'})
-    const item = makeItem({source_feed: feed.guid, enclosure_url: 'https://example.com/a.mp3', ...itemOverrides})
+    // Reactive like the store items the app passes in: the component shows changes made to the item itself.
+    const item = reactive(makeItem({source_feed: feed.guid, enclosure_url: 'https://example.com/a.mp3', ...itemOverrides}))
     return {feed, item}
 }
 

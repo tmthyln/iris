@@ -143,7 +143,6 @@ describe('classifyFeedItem', () => {
  *****************************************************************************/
 
 import {env} from 'cloudflare:workers'
-import type {ExecutionContext} from '@cloudflare/workers-types'
 import {afterEach, beforeEach, vi} from 'vitest'
 import {fetchArchiveSnapshot, planFeedArchives, refreshFeed} from './flows'
 import {sha256Encode} from './utils/files'

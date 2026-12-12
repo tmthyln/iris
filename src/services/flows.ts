@@ -1,4 +1,3 @@
-import type {ExecutionContext} from "@cloudflare/workers-types";
 import {ServerFeed, ServerFeedFile, ServerFeedSource} from "./models";
 import {
     createFeedFile,
