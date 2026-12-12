@@ -3,6 +3,7 @@ import type {ClientRequestOptions, ClientResponse} from 'hono/client'
 import type {SuccessStatusCode} from 'hono/utils/http-status'
 import type {AppType} from './services/endpoints'
 import {FROM_CACHE_HEADER} from './apiCache.ts'
+import {REAUTH_PARAM, sessionExpired} from './session.ts'
 import type {ApiResult, ClientLogEvent, FeedItemUpdate, FeedUpdate} from './types.ts'
 
 const TIMEOUT_MS = 10000
@@ -14,10 +15,7 @@ const TIMEOUT_MS = 10000
 // https://developers.cloudflare.com/cloudflare-one/access-controls/access-settings/session-management/#ajax
 const ACCESS_AJAX_HEADER = ['X-Requested-With', 'XMLHttpRequest'] as const
 
-// Query param appended when navigating to re-authenticate; the router strips it.
-export const REAUTH_PARAM = 'reauth'
-
-let reauthenticating = false
+export {REAUTH_PARAM}
 
 // Correlation ids, logged by the Worker on every line an API call causes (see
 // src/services/utils/log.ts): one per page load, and one per request.
@@ -62,23 +60,10 @@ async function errorMessage(response: Response): Promise<string> {
     return `HTTP ${response.status}`
 }
 
-// The Worker has no auth of its own, so a 401 — or a redirect towards the
-// Access login page — can only come from Cloudflare Access. Re-authenticate by
-// navigating the document: Access logs the user in (silently if the global
-// session is still valid) and redirects back here. The throwaway query param
-// keeps the URL out of the service worker's precache, which would otherwise
-// serve index.html without the request ever reaching Access.
-function reauthenticate() {
-    if (reauthenticating) return
-    reauthenticating = true
-    const url = new URL(window.location.href)
-    url.searchParams.set(REAUTH_PARAM, Date.now().toString())
-    window.location.assign(url.toString())
-}
-
 // fetch() for same-origin API calls. Adds the Access header and the
 // correlation ids (a caller may set its own X-Request-Id to refer to the call
-// later), re-authenticates when the Access session has expired, and notifies
+// later), reports an expired Access session to src/session.ts (the Worker has
+// no auth of its own, so a 401 or a redirect can only come from Access), and notifies
 // the failure listener of errors; all other handling is left to the caller.
 // Also the fetch behind `rpc`.
 export async function apiFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
@@ -107,7 +92,7 @@ export async function apiFetch(input: RequestInfo | URL, init: RequestInit = {})
         throw err
     }
     if (response.status === 401 || response.type === 'opaqueredirect') {
-        reauthenticate()
+        sessionExpired()
     } else if (!response.ok) {
         const {status} = response
         void errorMessage(response).then(error => notifyFailure({requestId, method, path, status, error}))
@@ -154,8 +139,8 @@ async function request<R extends ClientResponse<unknown>>(
         const status: number = response.status
         if (status === 401 || status === 0) {
             // 401 from Access's AJAX handling, or its login redirect surfaced
-            // as an opaqueredirect (status 0); apiFetch has begun re-auth.
-            return {ok: false, status: 401, error: 'Session expired, signing in again'}
+            // as an opaqueredirect (status 0); src/session.ts takes it from here.
+            return {ok: false, status: 401, error: 'Session expired'}
         }
         let error = `Server returned ${response.status}`
         try {
@@ -472,7 +457,7 @@ if (import.meta.vitest) {
             vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(loginRedirect)))
             vi.stubGlobal('window', {location: {href: 'https://iris.example/', assign: vi.fn()}})
             const result = await client.getFeeds()
-            expect(result).toEqual({ok: false, status: 401, error: 'Session expired, signing in again'})
+            expect(result).toEqual({ok: false, status: 401, error: 'Session expired'})
         })
 
         it('surfaces the server error message on failure', async () => {

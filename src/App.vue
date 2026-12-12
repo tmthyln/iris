@@ -9,6 +9,7 @@ import {useRouter} from "vue-router";
 import {useOnline} from "@vueuse/core";
 import {useResumeRefresh} from "./composables/useResumeRefresh.ts";
 import AudioPlayer from "./components/AudioPlayer.vue";
+import SessionBanner from "./components/SessionBanner.vue";
 
 const isOnline = useOnline()
 
@@ -45,6 +46,7 @@ function handleExternalLinks(e: MouseEvent) {
     <div v-if="!isOnline" class="offline-banner">
       You're offline — queue and downloaded items are still available
     </div>
+    <SessionBanner v-else />
     <NavBar v-model:sidebar-open="sidebarOpen" />
     <div class="sidebar-backdrop is-hidden-tablet" v-if="sidebarOpen" @click="sidebarOpen = false" />
     <div class="columns">

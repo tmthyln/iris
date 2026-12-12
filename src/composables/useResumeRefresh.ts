@@ -1,8 +1,9 @@
-import {watch} from 'vue'
+import {onScopeDispose, watch} from 'vue'
 import {useDocumentVisibility, useIntervalFn, useOnline} from '@vueuse/core'
 import {useFeedItemStore} from '../stores/feeditems.ts'
 import {useFeedStore} from '../stores/feeds.ts'
 import {useQueueStore} from '../stores/queue.ts'
+import {onSessionRenewed} from '../session.ts'
 
 /** Reload data that is older than this when the app is resumed. */
 const STALE_MS = 5 * 60_000
@@ -18,9 +19,9 @@ const SYNC_RETRY_MS = 60_000
  * pull-to-refresh.
  *
  * Re-attempts failed loads and refreshes stale data whenever the app becomes
- * visible again or connectivity returns. If the Access session has expired,
- * the retried call 401s and client.ts navigates to re-authenticate, which
- * reloads the whole app.
+ * visible again or connectivity returns, and when the Access session is
+ * renewed. If the session has expired, the retried call 401s and
+ * src/session.ts decides whether to navigate to sign in again.
  *
  * Also sends the item changes (progress, finished, bookmarks) and queue
  * changes made while the API was unreachable: on the same occasions, and
@@ -58,6 +59,10 @@ export function useResumeRefresh() {
     })
 
     useIntervalFn(syncPending, SYNC_RETRY_MS)
+
+    // Signed in again (in a popup, or in another tab) without this page
+    // reloading: send what the expired session held back, and reload.
+    onScopeDispose(onSessionRenewed(refresh))
 
     return {refresh}
 }

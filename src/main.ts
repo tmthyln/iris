@@ -4,6 +4,7 @@ import router from './router'
 import {createPinia} from "pinia";
 import {installErrorReporting} from './telemetry'
 import {useItemStore} from './stores/items.ts'
+import {announceRenewal, listenForRenewal} from './session.ts'
 
 import './assets/styles.scss'
 
@@ -23,6 +24,12 @@ registerSW({
         setInterval(update, 60 * 60 * 1000)
     },
 })
+
+// Back from signing in to Cloudflare Access: tell the other windows (this may
+// be the sign-in popup, which then closes itself), and hear about renewals
+// made elsewhere.
+announceRenewal()
+listenForRenewal()
 
 const app = createApp(App)
 installErrorReporting(app, router)
