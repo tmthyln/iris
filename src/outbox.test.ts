@@ -1,7 +1,7 @@
 import {afterEach, describe, expect, it, vi} from 'vitest'
 import client from './client.ts'
 import {flushOutbox, pendingItemUpdates, pendingQueueChanges, putItemUpdate, putQueueChange} from './outbox.ts'
-import {err, makeItem, ok, stubClient} from './testing/helpers.ts'
+import {err, makeItem, ok, okPatch, stubClient} from './testing/helpers.ts'
 
 const offline = () => err(null, 'Network unavailable')
 
@@ -23,7 +23,7 @@ describe('item updates', () => {
         await putItemUpdate('a', {progress: 0.2, bookmarked: true})
         vi.spyOn(client, 'modifyFeedItem').mockImplementation(async () => {
             await putItemUpdate('a', {progress: 0.3})
-            return ok(undefined)
+            return okPatch()
         })
         const result = await flushOutbox()
         expect(result.done).toBe(false)
@@ -47,7 +47,7 @@ describe('flushing', () => {
     it('sends item updates before queue operations, and queue operations in order', async () => {
         const [a, b] = [makeItem(), makeItem()]
         const calls: string[] = []
-        vi.spyOn(client, 'modifyFeedItem').mockImplementation(guid => { calls.push(`item ${guid}`); return Promise.resolve(ok(undefined)) })
+        vi.spyOn(client, 'modifyFeedItem').mockImplementation(guid => { calls.push(`item ${guid}`); return Promise.resolve(okPatch()) })
         vi.spyOn(client, 'removeQueueItem').mockImplementation(guid => { calls.push(`remove ${guid}`); return Promise.resolve(ok([b])) })
         vi.spyOn(client, 'queueFeedItem').mockImplementation(guid => { calls.push(`add ${guid}`); return Promise.resolve(ok([b, a])) })
 
@@ -83,8 +83,8 @@ describe('flushing', () => {
         let release!: () => void
         const firstSend = new Promise<void>(resolve => { release = resolve })
         const modify = vi.spyOn(client, 'modifyFeedItem')
-            .mockImplementationOnce(async () => { await firstSend; return ok(undefined) })
-            .mockResolvedValue(ok(undefined))
+            .mockImplementationOnce(async () => { await firstSend; return okPatch() })
+            .mockResolvedValue(okPatch())
 
         await putItemUpdate('a', {progress: 0.1})
         const first = flushOutbox()
@@ -167,7 +167,7 @@ describe('storage', () => {
         expect(await outbox.pendingItemUpdates()).toEqual({a: {finished: true}})
         expect((await outbox.flushOutbox()).done).toBe(false)
 
-        vi.mocked(freshClient.modifyFeedItem).mockResolvedValue(ok(undefined))
+        vi.mocked(freshClient.modifyFeedItem).mockResolvedValue(okPatch())
         expect((await outbox.flushOutbox()).done).toBe(true)
         expect(await outbox.pendingItemUpdates()).toEqual({})
     })

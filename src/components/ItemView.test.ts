@@ -4,8 +4,9 @@ import client from '../client.ts'
 import {pendingItemUpdates} from '../outbox.ts'
 import {useDownloadStore} from '../stores/downloads.ts'
 import {useFeedItemStore} from '../stores/feeditems.ts'
-import {flushPromises, err, makeFeed, makeFullItem, makeItem, ok, stubClient, mountApp} from '../testing/helpers.ts'
+import {flushPromises, err, makeFeed, makeFullItem, makeItem, ok, stubClient, mountApp, okPatch} from '../testing/helpers.ts'
 import ItemView from './ItemView.vue'
+import {useItemStore} from '../stores/items.ts'
 
 afterEach(() => vi.restoreAllMocks())
 
@@ -94,17 +95,17 @@ describe('rendering', () => {
 describe('auto-completion of blog posts', () => {
     it('marks an unfinished blog post as read on open', async () => {
         const {item} = setup({feedOverrides: {type: 'blog'}})
-        stubClient('modifyFeedItem', ok(undefined))
+        stubClient('modifyFeedItem', okPatch())
         await mountItem(item.guid)
         expect(vi.mocked(client.modifyFeedItem)).toHaveBeenCalledExactlyOnceWith(item.guid, {finished: true})
     })
 
     it('takes the opened post off the unread list at once', async () => {
         const {item} = setup({feedOverrides: {type: 'blog'}})
-        stubClient('modifyFeedItem', ok(undefined))
+        stubClient('modifyFeedItem', okPatch())
         const pinia = createPinia()
         const store = useFeedItemStore(pinia)
-        store.cache[item.guid] = makeItem({guid: item.guid, source_feed: item.source_feed})
+        useItemStore().upsert([makeItem({guid: item.guid, source_feed: item.source_feed})])
         store.recent.push(item.guid)
         expect(store.recentItems).toHaveLength(1)
 
@@ -125,13 +126,13 @@ describe('auto-completion of blog posts', () => {
     it('leaves podcast episodes and finished posts alone', async () => {
         const {item} = setup({feedOverrides: {type: 'podcast'}})
         stubClient('listTranscripts', ok([]))
-        const modify = stubClient('modifyFeedItem', ok(undefined))
+        const modify = stubClient('modifyFeedItem', okPatch())
         await mountItem(item.guid)
         expect(modify).not.toHaveBeenCalled()
 
         vi.restoreAllMocks()
         const {item: finished} = setup({feedOverrides: {type: 'blog'}, itemOverrides: {finished: true}})
-        const modifyAgain = stubClient('modifyFeedItem', ok(undefined))
+        const modifyAgain = stubClient('modifyFeedItem', okPatch())
         await mountItem(finished.guid)
         expect(modifyAgain).not.toHaveBeenCalled()
     })
@@ -207,7 +208,7 @@ describe('offline', () => {
         stubClient('getAdjacentFeedItems', err(null, 'Network unavailable'))
 
         const {wrapper} = await mountApp(ItemView, {props: {guid: item.guid}})
-        useFeedItemStore().cache[item.guid] = item
+        useItemStore().upsert([item])
         await flushPromises()
         expect(wrapper.find('h1').text()).toBe('A Saved Post')
     })

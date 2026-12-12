@@ -4,6 +4,7 @@ import client from '../client'
 import {flushOutbox, pendingItemUpdates, putItemUpdate} from '../outbox.ts'
 import {prefetchImagesFromHtml} from "../htmlproc.ts";
 import {useDownloadStore} from "./downloads.ts";
+import {toPreview, useItemStore} from "./items.ts";
 
 // The bookmarked list as last seen here, so the side panel can show it
 // offline. Without each item's full content, which can run to tens of
@@ -11,12 +12,6 @@ import {useDownloadStore} from "./downloads.ts";
 const BOOKMARKED_KEY = 'iris-bookmarked'
 
 const PAGE_SIZE = 20
-
-function toPreview(item: FeedItemPreview): FeedItemPreview {
-    const copy: Record<string, unknown> = {...item}
-    delete copy.encoded_content
-    return copy as FeedItemPreview
-}
 
 function loadSavedBookmarks(): FeedItemPreview[] {
     try {
@@ -39,20 +34,19 @@ export const listFilters = {
     bookmarked: (item: FeedItemPreview) => item.bookmarked,
 }
 
-/** Overlay the changes the server has not seen yet on items it returned. */
-async function withPendingUpdates<T extends FeedItemPreview>(items: T[]): Promise<T[]> {
+/**
+ * Merge items from the server into the item store, under the changes the
+ * server hasn't seen yet, and return their GUIDs in order.
+ */
+async function adopt(items: (FeedItemPreview | FeedItem)[]): Promise<string[]> {
     const pending = await pendingItemUpdates()
-    for (const item of items) {
-        const update = pending[item.guid]
-        if (update) Object.assign(item, update)
-    }
-    return items
+    return useItemStore().upsert(items, pending).map(item => item.guid)
 }
 
 export const useFeedItemStore = defineStore('feeditems', {
     state: () => ({
-        cache: {} as Record<string, FeedItemPreview>,
-        fullCache: {} as Record<string, FeedItem>,
+        /** Items whose full copy was fetched from the API this session (not an offline copy). */
+        fetched: {} as Record<string, true>,
         adjacentCache: {} as Record<string, AdjacentFeedItems>,
         inflightFull: {} as Record<string, Promise<FeedItem | null> | undefined>,
         inflightAdjacent: {} as Record<string, Promise<AdjacentFeedItems | null> | undefined>,
@@ -74,30 +68,45 @@ export const useFeedItemStore = defineStore('feeditems', {
         recentFromCache: false,
     }),
     getters: {
-        bookmarkedItems: (state) =>
-            state.bookmarked
-                .map(guid => state.cache[guid])
-                .filter(item => item !== undefined && listFilters.bookmarked(item)),
-        recentItems: (state) =>
-            state.recent
-                .map(guid => state.cache[guid])
-                .filter(item => item !== undefined && listFilters.recent(item)),
+        bookmarkedItems(state): FeedItemPreview[] {
+            const {items} = useItemStore()
+            return state.bookmarked
+                .map(guid => items[guid])
+                .filter(item => item !== undefined && listFilters.bookmarked(item))
+        },
+        recentItems(state): FeedItemPreview[] {
+            const {items} = useItemStore()
+            return state.recent
+                .map(guid => items[guid])
+                .filter(item => item !== undefined && listFilters.recent(item))
+        },
     },
     actions: {
+        /**
+         * The item with its full content: from the API the first time this
+         * session, from the item store after that. Without an answer from the
+         * API (offline), whatever copy the item store holds with its content
+         * (a pinned item keeps its content on disk), or null.
+         */
         async loadFullItem(guid: string): Promise<FeedItem | null> {
-            if (this.fullCache[guid]) return this.fullCache[guid]
+            const itemStore = useItemStore()
+            if (this.fetched[guid]) {
+                const held = await itemStore.getFull(guid)
+                if (held) return held
+            }
             const inflight = this.inflightFull[guid]
             if (inflight) return inflight
 
             const promise = (async () => {
                 const result = await client.getFeedItem(guid)
-                const data = result.ok ? result.data : null
-                // The server has not seen the changes still waiting to be sent.
-                if (data) Object.assign(data, (await pendingItemUpdates())[guid])
-                // An offline copy is used, but fetched again next time.
-                if (data && !(result.ok && result.fromCache)) this.fullCache[guid] = data
+                if (result.ok) {
+                    await adopt([result.data])
+                    // An offline copy is used, but fetched again next time.
+                    if (!result.fromCache) this.fetched[guid] = true
+                }
                 delete this.inflightFull[guid]
-                return data
+                // The held copy: the one just fetched, unless it was older.
+                return itemStore.getFull(guid)
             })()
             this.inflightFull[guid] = promise
             return promise
@@ -126,8 +135,9 @@ export const useFeedItemStore = defineStore('feeditems', {
         },
         async bookmarkItem(feedItem: FeedItemPreview) {
             if (await this.applyUpdate(feedItem, {bookmarked: true}) && !this.bookmarked.includes(feedItem.guid)) {
-                // The list shows items from the cache.
-                this.cache[feedItem.guid] ??= feedItem
+                // The list shows items from the item store.
+                const itemStore = useItemStore()
+                if (!itemStore.items[feedItem.guid]) itemStore.upsert([feedItem])
                 this.bookmarked.push(feedItem.guid)
                 this.saveBookmarks()
             }
@@ -180,23 +190,21 @@ export const useFeedItemStore = defineStore('feeditems', {
             this.updateCopies(feedItem, update)
             await putItemUpdate(feedItem.guid, update)
             const result = await flushOutbox()
+            useItemStore().setVersions(result.versions)
             if (!result.rejectedItems.has(feedItem.guid)) return true
             this.updateCopies(feedItem, previous)
             return false
         },
         /**
-         * Apply a change to the item and to every copy of it this app keeps:
-         * the list caches and the one stored with its download (which, unlike
-         * the others, outlives the page and is what offline pages show).
+         * Apply a change to the item store's copy, to the object passed in
+         * (which may be a copy of its own, e.g. the queue's) and to the copy
+         * stored with its download (what the downloads page shows offline).
          */
         updateCopies(feedItem: FeedItemPreview, patch: FeedItemUpdate) {
-            // Through the store's (reactive) copies first: when feedItem is
+            // Through the store's (reactive) copy first: when feedItem is
             // the same object unwrapped, changing it first would leave the
             // store nothing to change, and the lists would not update.
-            const cached = this.cache[feedItem.guid]
-            if (cached) Object.assign(cached, patch)
-            const cachedFull = this.fullCache[feedItem.guid]
-            if (cachedFull) Object.assign(cachedFull, patch)
+            useItemStore().apply(feedItem.guid, patch)
             Object.assign(feedItem, patch)
             void useDownloadStore().updateItem(feedItem.guid, patch)
         },
@@ -205,7 +213,9 @@ export const useFeedItemStore = defineStore('feeditems', {
          * Resolves to whether nothing is left to send.
          */
         async flushPendingUpdates(): Promise<boolean> {
-            return (await flushOutbox()).done
+            const result = await flushOutbox()
+            useItemStore().setVersions(result.versions)
+            return result.done
         },
         async loadBookmarkedItems() {
             if (this.bookmarkedLoadState === 'loading') return
@@ -217,8 +227,9 @@ export const useFeedItemStore = defineStore('feeditems', {
             // Show the saved list while the request is out, and keep it if the
             // request fails (offline).
             if (this.bookmarked.length === 0) {
+                const itemStore = useItemStore()
                 for (const item of loadSavedBookmarks()) {
-                    this.cache[item.guid] ??= item
+                    if (!itemStore.items[item.guid]) itemStore.upsert([item])
                     this.bookmarked.push(item.guid)
                 }
             }
@@ -226,16 +237,11 @@ export const useFeedItemStore = defineStore('feeditems', {
             // Bookmarks made or removed offline change what belongs in the list.
             await this.flushPendingUpdates()
             const result = await client.getFeedItems({bookmarked: true, limit: PAGE_SIZE})
-            const data = result.ok ? await withPendingUpdates(result.data.items) : null
-            if (data) {
+            const guids = result.ok ? await adopt(result.data.items) : null
+            if (guids) {
                 this.bookmarkedFromCache = result.ok && !!result.fromCache
                 this.bookmarked.length = 0
-                this.bookmarked.push(...data
-                    .map(item => {
-                        this.cache[item.guid] = item
-                        return item.guid
-                    })
-                )
+                this.bookmarked.push(...guids)
 
                 this.bookmarkedCursor = result.ok ? result.data.nextCursor : null
                 this.bookmarkedHasMore = this.bookmarkedCursor !== null
@@ -255,16 +261,10 @@ export const useFeedItemStore = defineStore('feeditems', {
             // The page after the last item of the previous one, whatever
             // was bookmarked or unbookmarked since.
             const result = await client.getFeedItems({bookmarked: true, limit: PAGE_SIZE, cursor: this.bookmarkedCursor})
-            const data = result.ok ? await withPendingUpdates(result.data.items) : null
+            const guids = result.ok ? await adopt(result.data.items) : null
 
-            if (data) {
-                this.bookmarked.push(...data
-                    .filter(item => !this.bookmarked.includes(item.guid))
-                    .map(item => {
-                        this.cache[item.guid] = item
-                        return item.guid
-                    })
-                )
+            if (guids) {
+                this.bookmarked.push(...guids.filter(guid => !this.bookmarked.includes(guid)))
                 this.bookmarkedCursor = result.ok ? result.data.nextCursor : null
                 this.bookmarkedHasMore = this.bookmarkedCursor !== null
                 this.saveBookmarks()
@@ -291,17 +291,12 @@ export const useFeedItemStore = defineStore('feeditems', {
             const result = await client.getFeedItems({limit: PAGE_SIZE})
             // Offline, the server's copy (the service worker's) may still
             // list items finished here since.
-            const data = result.ok ? await withPendingUpdates(result.data.items) : null
+            const guids = result.ok ? await adopt(result.data.items) : null
 
-            if (data) {
+            if (guids) {
                 this.recentFromCache = result.ok && !!result.fromCache
                 this.recent.length = 0
-                this.recent.push(...data
-                    .map((item=> {
-                        this.cache[item.guid] = item
-                        return item.guid
-                    }))
-                )
+                this.recent.push(...guids)
 
                 this.recentCursor = result.ok ? result.data.nextCursor : null
                 this.recentHasMore = this.recentCursor !== null
@@ -336,16 +331,10 @@ export const useFeedItemStore = defineStore('feeditems', {
             // The page after the last item of the previous one: items
             // finished or added since don't shift it.
             const result = await client.getFeedItems({limit: PAGE_SIZE, cursor: this.recentCursor})
-            const data = result.ok ? await withPendingUpdates(result.data.items) : null
+            const guids = result.ok ? await adopt(result.data.items) : null
 
-            if (data) {
-                this.recent.push(...data
-                    .filter(item => !this.recent.includes(item.guid))
-                    .map(item => {
-                        this.cache[item.guid] = item
-                        return item.guid
-                    })
-                )
+            if (guids) {
+                this.recent.push(...guids.filter(guid => !this.recent.includes(guid)))
 
                 this.recentCursor = result.ok ? result.data.nextCursor : null
                 this.recentHasMore = this.recentCursor !== null

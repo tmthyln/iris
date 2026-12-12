@@ -253,7 +253,7 @@ const client = {
         return asPage(await request(o => rpc.api.feeditem.$get({query: {bookmarked: bookmarked || undefined, limit, cursor: cursor ?? undefined}}, o)))
     },
     modifyFeedItem(itemGuid: string, updateData: FeedItemUpdate) {
-        return request(o => rpc.api.feeditem[':guid'].$patch({param: {guid: param(itemGuid)}, json: updateData}, o), {parse: 'none'})
+        return request(o => rpc.api.feeditem[':guid'].$patch({param: {guid: param(itemGuid)}, json: updateData}, o))
     },
     searchFeedItems(query: string, {limit, offset = 0}: PageOptions = {}) {
         return request(o => rpc.api.search.$get({query: {q: query, limit, offset}}, o))
@@ -457,10 +457,10 @@ if (import.meta.vitest) {
             expect(url.pathname).toBe('/api/search')
             expect(Object.fromEntries(url.searchParams)).toEqual({q: 'needle', limit: '5', offset: '0'})
 
-            const lastPost = stubFetch('', 200)
+            const lastPost = stubFetch('{"updated_at":"2026-01-01T00:00:00.000Z"}', 200)
             const patched = await client.modifyFeedItem('g', {bookmarked: true})
             const {url: postUrl, init, headers} = lastPost()
-            expect(patched.ok).toBe(true)
+            expect(patched).toMatchObject({ok: true, data: {updated_at: '2026-01-01T00:00:00.000Z'}})
             expect(postUrl.pathname).toBe('/api/feeditem/g')
             expect(init.method).toBe('PATCH')
             expect(headers.get('Content-Type')).toBe('application/json')

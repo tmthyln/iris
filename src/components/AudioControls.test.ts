@@ -6,7 +6,7 @@ import {useDownloadStore} from '../stores/downloads.ts'
 import {useFeedStore} from '../stores/feeds.ts'
 import {useQueueStore} from '../stores/queue.ts'
 import {useTranscriptStore} from '../stores/transcripts.ts'
-import {flushPromises, err, makeFeed, makeItem, makeTranscript, ok, stubClient, mountApp} from '../testing/helpers.ts'
+import {flushPromises, err, makeFeed, makeItem, makeTranscript, ok, stubClient, mountApp, okPatch} from '../testing/helpers.ts'
 import AudioControls from './AudioControls.vue'
 
 afterEach(() => vi.restoreAllMocks())
@@ -143,7 +143,7 @@ describe('queueing', () => {
 describe('finished and bookmarked', () => {
     it('marks an unfinished item as complete', async () => {
         const {feed, item} = podcastSetup()
-        stubClient('modifyFeedItem', ok(undefined))
+        stubClient('modifyFeedItem', okPatch())
         const {wrapper} = await mountControls(feed, item)
 
         await button(wrapper, 'done').trigger('click')
@@ -155,7 +155,7 @@ describe('finished and bookmarked', () => {
 
     it('marks a finished item as incomplete', async () => {
         const {feed, item} = podcastSetup({finished: true})
-        stubClient('modifyFeedItem', ok(undefined))
+        stubClient('modifyFeedItem', okPatch())
         const {wrapper} = await mountControls(feed, item)
 
         await button(wrapper, 'check_circle').trigger('click')
@@ -165,7 +165,7 @@ describe('finished and bookmarked', () => {
 
     it('toggles the bookmark', async () => {
         const {feed, item} = podcastSetup()
-        stubClient('modifyFeedItem', ok(undefined))
+        stubClient('modifyFeedItem', okPatch())
         const {wrapper} = await mountControls(feed, item)
 
         await button(wrapper, 'bookmark_add').trigger('click')

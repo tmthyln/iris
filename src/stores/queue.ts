@@ -3,6 +3,7 @@ import {type FeedItemPreview, type LoadingState} from "../types.ts";
 import client from "../client.ts";
 import {flushOutbox, hasPendingQueueChanges, putQueueChange, type QueueChange} from "../outbox.ts";
 import {useDownloadStore} from "./downloads.ts";
+import {useItemStore} from "./items.ts";
 
 const STORAGE_KEY = 'iris-queue'
 
@@ -182,6 +183,7 @@ export const useQueueStore = defineStore('queue', {
          */
         async syncPending(): Promise<boolean> {
             const result = await flushOutbox()
+            useItemStore().setVersions(result.versions)
             if (result.queueItems) this.adoptServerItems(result.queueItems)
             return result.done
         },

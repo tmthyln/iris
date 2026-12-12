@@ -3,7 +3,7 @@ import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
 import client from '../client.ts'
 import {useDownloadStore} from '../stores/downloads.ts'
 import {UNDO_MS, useQueueStore} from '../stores/queue.ts'
-import {flushPromises, makeItem, ok, stubClient, mountApp} from '../testing/helpers.ts'
+import {flushPromises, makeItem, ok, stubClient, mountApp, okPatch} from '../testing/helpers.ts'
 import {flush} from '../telemetry.ts'
 import type {ClientLogEvent} from '../types.ts'
 import AudioPlayer from './AudioPlayer.vue'
@@ -108,7 +108,7 @@ describe('playback controls', () => {
     })
 
     it('does not move an episode that has started playing when its progress changes', async () => {
-        stubClient('modifyFeedItem', ok(undefined))
+        stubClient('modifyFeedItem', okPatch())
         const item = episode({progress: 0.1})
         const {wrapper, queueStore} = await mountPlayer([item])
         const audio = await loadMetadata(wrapper, 200)
@@ -123,7 +123,7 @@ describe('playback controls', () => {
     })
 
     it('keeps a position chosen before the server copy arrives', async () => {
-        stubClient('modifyFeedItem', ok(undefined))
+        stubClient('modifyFeedItem', okPatch())
         const item = episode({progress: 0.1})
         const {wrapper, queueStore} = await mountPlayer([item])
         const audio = await loadMetadata(wrapper, 200)
@@ -136,7 +136,7 @@ describe('playback controls', () => {
     })
 
     it('keeps the saved position in the cached queue for the next page load', async () => {
-        stubClient('modifyFeedItem', ok(undefined))
+        stubClient('modifyFeedItem', okPatch())
         const item = episode()
         const {wrapper, queueStore} = await mountPlayer([item])
         await loadMetadata(wrapper, 300)
@@ -158,7 +158,7 @@ describe('playback controls', () => {
     })
 
     it('applies a seek requested from outside (transcript timestamps)', async () => {
-        stubClient('modifyFeedItem', ok(undefined))
+        stubClient('modifyFeedItem', okPatch())
         const item = episode()
         const {wrapper, queueStore} = await mountPlayer([item])
         const audio = await loadMetadata(wrapper, 300)
@@ -171,7 +171,7 @@ describe('playback controls', () => {
     })
 
     it('saves progress and moves on when an episode ends', async () => {
-        stubClient('modifyFeedItem', ok(undefined))
+        stubClient('modifyFeedItem', okPatch())
         stubClient('removeQueueItem', ok([]))
         const item = episode()
         const {wrapper} = await mountPlayer([item])
@@ -186,7 +186,7 @@ describe('playback controls', () => {
     })
 
     it('skips to the next episode, saving progress first', async () => {
-        stubClient('modifyFeedItem', ok(undefined))
+        stubClient('modifyFeedItem', okPatch())
         const [current, next] = [episode(), episode()]
         stubClient('removeQueueItem', ok([next]))
         const {wrapper} = await mountPlayer([current, next])
@@ -317,7 +317,7 @@ describe('audio source', () => {
 
 describe('pause bookkeeping', () => {
     it('saves the playback position when pausing', async () => {
-        stubClient('modifyFeedItem', ok(undefined))
+        stubClient('modifyFeedItem', okPatch())
         const item = episode()
         const {wrapper, queueStore} = await mountPlayer([item])
         const audio = await loadMetadata(wrapper, 300)
@@ -450,7 +450,7 @@ describe('full player', () => {
     })
 
     it('seeks when a drag of the slider ends, not during it', async () => {
-        const modifyFeedItem = stubClient('modifyFeedItem', ok(undefined))
+        const modifyFeedItem = stubClient('modifyFeedItem', okPatch())
         const mounted = await openFullPlayer([episode()])
         const audio = await loadMetadata(mounted.wrapper, 300)
         const slider = mounted.wrapper.find<HTMLInputElement>('dialog input[type="range"]')
@@ -576,7 +576,7 @@ describe('full player', () => {
     })
 
     it('drops an unfinished drag of the slider when the episode changes', async () => {
-        const seekTarget = stubClient('modifyFeedItem', ok(undefined))
+        const seekTarget = stubClient('modifyFeedItem', okPatch())
         const [current, next] = [episode(), episode()]
         const mounted = await openFullPlayer([current, next])
         await loadMetadata(mounted.wrapper, 300)

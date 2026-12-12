@@ -3,6 +3,7 @@ import App from './App.vue'
 import router from './router'
 import {createPinia} from "pinia";
 import {installErrorReporting} from './telemetry'
+import {useItemStore} from './stores/items.ts'
 
 import './assets/styles.scss'
 
@@ -25,6 +26,8 @@ registerSW({
 
 const app = createApp(App)
 installErrorReporting(app, router)
-app.use(createPinia())
-    .use(router)
-    .mount('#app')
+const pinia = createPinia()
+app.use(pinia).use(router)
+// Saved (pinned) items are restored before the first render, so the pages that
+// show them offline have them at once. A small IndexedDB read; never rejects.
+void useItemStore(pinia).hydrate().finally(() => app.mount('#app'))

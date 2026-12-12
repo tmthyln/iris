@@ -67,6 +67,8 @@ export async function transact<T>(
         tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'))
         tx.onerror = () => reject(tx.error ?? new Error('IndexedDB transaction failed'))
     })
+    // Observed below, or abandoned when fn throws: never left unhandled.
+    done.catch(() => {})
     let result: T
     try {
         result = await fn(tx)

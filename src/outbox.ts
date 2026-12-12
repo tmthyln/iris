@@ -49,6 +49,8 @@ export interface FlushResult {
     done: boolean
     /** Item GUIDs whose update the server rejected (and that were dropped). */
     rejectedItems: Set<string>
+    /** The version (`updated_at`) the server gave each item it accepted an update for. */
+    versions: Map<string, string>
     /**
      * The server's queue after the last queue operation sent, when this flush
      * sent the last one waiting; null otherwise.
@@ -200,7 +202,7 @@ function reportRejected(what: string, result: ApiResult<unknown>, details: Recor
 
 /** Item updates first (the queue's items carry their progress), then queue operations in order. */
 async function sendAll(): Promise<FlushResult> {
-    const result: FlushResult = {done: false, rejectedItems: new Set(), queueItems: null}
+    const result: FlushResult = {done: false, rejectedItems: new Set(), versions: new Map(), queueItems: null}
     const entries = await readAll()
     const ordered = [...entries.filter(e => e.kind === 'item'), ...entries.filter(e => e.kind === 'queue')]
     let latestQueue: FeedItemPreview[] | null = null
@@ -209,6 +211,8 @@ async function sendAll(): Promise<FlushResult> {
         if (entry.kind === 'item') {
             const sent = await client.modifyFeedItem(entry.guid, entry.update)
             if (unanswered(sent)) return result
+            // Defensive: a test stub (or an older Worker) may answer without a body.
+            if (sent.ok && sent.data?.updated_at) result.versions.set(entry.guid, sent.data.updated_at)
             if (!sent.ok) {
                 result.rejectedItems.add(entry.guid)
                 reportRejected('an item update', sent, {guid: entry.guid})
@@ -254,7 +258,7 @@ export function flushOutbox(): Promise<FlushResult> {
         return withOutboxLock(sendAll)
     }).catch((error: unknown): FlushResult => {
         report('error', 'Outbox: flush failed', {error})
-        return {done: false, rejectedItems: new Set(), queueItems: null}
+        return {done: false, rejectedItems: new Set(), versions: new Map(), queueItems: null}
     })
     queued = pass
     tail = pass

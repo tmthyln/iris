@@ -4,6 +4,7 @@ import {useTimeAgo, useTitle} from "@vueuse/core";
 import {useRouter} from "vue-router";
 import {useFeedStore} from "../stores/feeds.ts";
 import {useFeedItemStore} from "../stores/feeditems.ts";
+import {useItemStore} from "../stores/items.ts";
 import {useQueueStore} from "../stores/queue.ts";
 import {useDownloadStore} from "../stores/downloads.ts";
 import {type AdjacentFeedItems, type FeedItem} from "../types.ts";
@@ -18,6 +19,7 @@ const props = defineProps<{
 const router = useRouter()
 const feedStore = useFeedStore()
 const feedItemStore = useFeedItemStore()
+const itemStore = useItemStore()
 const queueStore = useQueueStore()
 const downloadStore = useDownloadStore()
 
@@ -30,7 +32,7 @@ const offlineItem = computed<FeedItem | null>(() => {
     if (!fetchFailed.value) return null
     const copy = queueStore.items.find(i => i.guid === props.guid)
         ?? downloadStore.downloadedItems[props.guid]
-        ?? feedItemStore.cache[props.guid]
+        ?? itemStore.items[props.guid]
     return copy ? {...copy, encoded_content: ''} : null
 })
 const feedItem = computed(() => offlineItem.value ?? fetchedItem.value)

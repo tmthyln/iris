@@ -39,6 +39,11 @@ export function okPage<T>(items: T[], nextCursor: string | null = null): ApiResu
     return ok({items, nextCursor})
 }
 
+/** A successful item PATCH: the server answers the item's new version. */
+export function okPatch(updatedAt = '2026-01-02T00:00:00.000Z'): ApiResult<{updated_at: string}> {
+    return ok({updated_at: updatedAt})
+}
+
 export function err(status: number | null = 500, error = 'Test error'): ApiResult<never> {
     return {ok: false, status, error}
 }

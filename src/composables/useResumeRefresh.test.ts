@@ -6,7 +6,7 @@ import client from '../client.ts'
 import {useFeedItemStore} from '../stores/feeditems.ts'
 import {useFeedStore} from '../stores/feeds.ts'
 import {useQueueStore} from '../stores/queue.ts'
-import {flushPromises, makeFeed, makeFullItem, makeItem, ok, okPage, stubClient} from '../testing/helpers.ts'
+import {flushPromises, makeFeed, makeFullItem, makeItem, ok, okPage, stubClient, okPatch} from '../testing/helpers.ts'
 import {useResumeRefresh} from './useResumeRefresh.ts'
 
 let visibility: DocumentVisibilityState = 'visible'
@@ -134,7 +134,7 @@ describe('changes made offline', () => {
         mountResumeRefresh()
 
         stubClient('removeQueueItem', ok([b])).mockClear()
-        stubClient('modifyFeedItem', ok(undefined)).mockClear()
+        stubClient('modifyFeedItem', okPatch()).mockClear()
         await backgroundAndResume()
         expect(vi.mocked(client.modifyFeedItem)).toHaveBeenCalledExactlyOnceWith(a.guid, {finished: true, progress: 1})
         expect(vi.mocked(client.removeQueueItem)).toHaveBeenCalledExactlyOnceWith(a.guid)
@@ -149,7 +149,7 @@ describe('changes made offline', () => {
         await feedItemStore.updateItemProgress(makeItem(), 0.5)
         mountResumeRefresh()
 
-        stubClient('modifyFeedItem', ok(undefined)).mockClear()
+        stubClient('modifyFeedItem', okPatch()).mockClear()
         await vi.advanceTimersByTimeAsync(60_000)
         await flushPromises()
         expect(vi.mocked(client.modifyFeedItem)).toHaveBeenCalledOnce()
