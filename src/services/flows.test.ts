@@ -473,6 +473,30 @@ describe('refreshFeed', () => {
         })
     })
 
+    describe('what a refresh writes', () => {
+        async function refreshWith(response: Response) {
+            vi.unstubAllGlobals()
+            mockFetch({[SOURCE_URL]: response})
+            await refreshFeed('feed-a', testEnv().env)
+        }
+        const item = (overrides: Partial<RssItemSpec> = {}): RssItemSpec => ({guid: 'ep-1', title: 'Episode 1', pubDate: pubDate(1), description: 'first', ...overrides})
+        const row = (guid: string) => db.prepare('SELECT * FROM feed_item WHERE guid = ?').bind(guid).first<Record<string, unknown>>()
+
+        beforeEach(async () => {
+            await seedFeed({guid: 'feed-a'})
+            await seedFeedSource('feed-a', {feed_url: SOURCE_URL})
+        })
+
+        test('keeps the user\'s bookmark, progress and finished flag when an item changes', async () => {
+            await refreshWith(rssResponse([item()]))
+            await db.prepare("UPDATE feed_item SET bookmarked = TRUE, progress = 0.5, finished = TRUE WHERE guid = 'ep-1'").run()
+
+            await refreshWith(rssResponse([item({description: 'first, corrected'})]))
+
+            expect(await row('ep-1')).toMatchObject({description: 'first, corrected', bookmarked: 1, progress: 0.5, finished: 1})
+        })
+    })
+
     describe('feed and source freshness', () => {
         function rssAt(date: string, items: RssItemSpec[], spec: {title?: string, description?: string} = {}) {
             return new Response(buildRss({title: spec.title ?? 'Feed A', guid: 'feed-a', description: spec.description, items}), {

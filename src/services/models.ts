@@ -466,7 +466,8 @@ export class ServerFeedItem extends ServerEntity {
     constructor(data: RawFeedItem) {
         super('feed_item', {
             onConflict: 'update',
-            updateExcludeFields: ['guid', 'source_feed', 'finished', 'progress'],
+            // The user's state: a refresh must not reset it.
+            updateExcludeFields: ['guid', 'source_feed', 'finished', 'progress', 'bookmarked'],
         });
 
         this.guid = data.guid

@@ -329,7 +329,7 @@ describe('ServerFeedItem', () => {
         expect(stored.title).toBe('New')
         expect(stored.finished).toBe(true)
         expect(stored.progress).toBe(42)
-        expect(stored.bookmarked).toBe(false)  // bookmarked is not excluded from updates
+        expect(stored.bookmarked).toBe(true)
         expect((await textSearchRow('item-a'))!.title).toBe('New')
     })
 
