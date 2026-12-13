@@ -4,7 +4,9 @@ import {type ChannelData, type ChannelItemData, computeFeedItemContentHash, sha2
 import {type FetchSuccessFileResult} from "./types";
 import {log} from "./utils/log";
 import {encodeCursor, type ItemCursor, keyset, type SortOrder, toPage} from "./utils/cursor";
-import {BUILTIN_STREAMS, builtinStream, parseItemFilter, type ItemFilter, type StreamSort} from "../lib/streams";
+import {BUILTIN_STREAMS, builtinStream, type ItemFilter, type StreamSort} from "../lib/streams";
+import {parseItemFilter} from "../lib/schemas/filter";
+import type {ClientStream} from "../lib/schemas/responses";
 
 export async function getAdjacentFeedItems(db: D1Database, guid: string) {
     const current = await db
@@ -669,16 +671,8 @@ interface RawStream {
     updated_at: string
 }
 
-/** A stream as the API answers it: built-in or the user's, one shape. */
-export interface ClientStream {
-    id: string
-    title: string
-    filter: ItemFilter
-    sort: StreamSort
-    origin: 'builtin' | 'user'
-    /** The user's stream's version (its list's cache key has it); null for a built-in. */
-    updated_at: string | null
-}
+/** A stream as the API answers it (`StreamSchema`, src/lib/schemas/responses.ts). */
+export type {ClientStream}
 
 /** The most streams of their own a user can have: plenty, but bounded. */
 export const MAX_USER_STREAMS = 100

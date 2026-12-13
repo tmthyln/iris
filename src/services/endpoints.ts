@@ -2,21 +2,20 @@ import type {D1Database} from '@cloudflare/workers-types';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { HTTPException } from 'hono/http-exception';
-import { validator } from 'hono/validator';
 import { createMiddleware } from 'hono/factory';
-import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import {
-    ClientFeed,
-    ClientFeedItemPreview,
-    ClientTranscript,
-    ClientTranscriptFull,
     ServerFeed,
     ServerFeedSource,
-    ClientFeedItem,
     ServerFeedItem,
     ServerFeedFile,
     ServerTranscript,
+    toClientFeed,
+    toClientItem,
+    toClientItemPreview,
+    toClientTranscript,
+    toClientTranscriptFull,
 } from './models'
+import type {ClientFeedItemPreview} from '../lib/schemas/responses'
 import {
     createFeed,
     createFeedItem,
@@ -37,7 +36,6 @@ import {
     updateUserStream,
     deleteUserStream,
     MAX_USER_STREAMS,
-    type StreamPatch,
     createFeedFile,
     listTranscriptsForItem,
     updateTranscriptStatus,
@@ -61,86 +59,63 @@ import {getQueue} from "./queue";
 import {failIfOrphaned, servePinnedAudio, TRANSCRIPT_DEFAULT_MODEL, transcriptInstanceId, type TranscribeParams} from "./transcription";
 import {dispatchTasks} from "./tasks";
 import {decodeCursor} from './utils/cursor'
-import {builtinStream, parseItemFilter, type StreamSort} from '../lib/streams'
+import {apiError, jsonBody, queryParams} from './validation'
+import {
+    ChangesQuerySchema,
+    ClientLogSchema,
+    FeedCreateSchema,
+    FeedItemsQuerySchema,
+    FeedPatchSchema,
+    ItemListQuerySchema,
+    ItemPatchSchema,
+    MAX_CHANGES_PAGE,
+    NotificationQuerySchema,
+    PushEndpointSchema,
+    PushSubscriptionSchema,
+    QueueAddSchema,
+    QueueClearQuerySchema,
+    QueueMoveSchema,
+    SearchQuerySchema,
+    StreamCreateSchema,
+    StreamPatchSchema,
+    TranscriptRequestSchema,
+} from '../lib/schemas/requests'
+import {builtinStream} from '../lib/streams'
 import {log, sanitizeId, traced, withLogContext} from "./utils/log";
 
 type Bindings = {Bindings: Env}
 
 /******************************************************************************
- * Validation helpers
+ * Paging helpers
  *
- * Request bodies and query strings go through hono/validator so the route
- * types (and therefore the RPC client) know the accepted inputs. A validator
- * returns either the parsed value or an error response.
+ * Request bodies and query strings are validated by the zod schemas in
+ * src/lib/schemas/requests.ts (through ./validation), so the route types, and
+ * so the RPC client's, follow from them.
  *****************************************************************************/
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === 'object' && value !== null && !Array.isArray(value)
+/** A cursor this server issued, or none (the first page). */
+function validCursor(query: {cursor?: string}) {
+    return !query.cursor || decodeCursor(query.cursor) !== null
 }
 
-function isStringArray(value: unknown): value is string[] {
-    return Array.isArray(value) && value.every(item => typeof item === 'string')
-}
-
-/** First value of a query parameter (repeated parameters arrive as arrays). */
-function queryValue(value: string | string[] | undefined): string | undefined {
-    return Array.isArray(value) ? value[0] : value
-}
-
-function queryInt(value: string | string[] | undefined): number | undefined {
-    const raw = queryValue(value)
-    if (raw === undefined) return undefined
-    const parsed = parseInt(raw)
-    return Number.isFinite(parsed) ? parsed : undefined
-}
-
-function queryBool(value: string | string[] | undefined): boolean | undefined {
-    const raw = queryValue(value)
-    return raw === 'true' ? true : raw === 'false' ? false : undefined
-}
-
-const MAX_PAGE_SIZE = 100
-
-interface PageQuery {
+interface PageParams {
     limit?: number
-    /** Deprecated: clients from before cursors page by offset and get a bare array back. */
     offset?: number
-    /** Opaque; from a previous page's `next_cursor`. */
     cursor?: string
 }
 
-/**
- * Paging parameters of an item list, or null when the cursor is not one this
- * server issued. Keys stay optional (and the cursor a string) so the client's
- * inferred query type matches what it sends.
- */
-function pageQuery(value: Record<string, string | string[]>): PageQuery | null {
-    const cursor = queryValue(value.cursor) || undefined
-    if (cursor && !decodeCursor(cursor)) return null
-    const limit = Math.min(Math.max(queryInt(value.limit) ?? 20, 1), MAX_PAGE_SIZE)
-    return {limit, offset: queryInt(value.offset), cursor}
-}
-
-function pageOptions(query: PageQuery) {
-    return {limit: query.limit, offset: query.offset, cursor: query.cursor ? decodeCursor(query.cursor) : null}
+function pageOptions(query: PageParams) {
+    return {limit: query.limit ?? 20, offset: query.offset, cursor: query.cursor ? decodeCursor(query.cursor) : null}
 }
 
 /**
  * The response for a page of items: `{items, next_cursor}`, or the bare array
  * old clients expect when they paged by offset.
  */
-function pageResponse(c: Context<Bindings>, query: PageQuery, page: {items: ServerFeedItem[], nextCursor: string | null}) {
-    const items = page.items.map(item => new ClientFeedItem(item))
+function pageResponse(c: Context<Bindings>, query: PageParams, page: {items: ServerFeedItem[], nextCursor: string | null}) {
+    const items = page.items.map(item => toClientItem(item))
     if (query.offset !== undefined && !query.cursor) return c.json(items, 200)
     return c.json({items, next_cursor: page.nextCursor}, 200)
-}
-
-function optionalString(value: unknown): string | undefined {
-    return typeof value === 'string' ? value : undefined
-}
-
-function optionalNumber(value: unknown): number | undefined {
-    return typeof value === 'number' && Number.isFinite(value) ? value : undefined
 }
 
 // "identity" (or no content-encoding) means the body is the origin's bytes as-is.
@@ -152,32 +127,20 @@ function isContentEncoded(response: Response): boolean {
 // Routes are chained (and composed with .route() below) so the app's type carries the full route
 // schema: src/types.ts and src/client.ts derive the frontend's DTO and request types from AppType.
 
-// Errors are returned as JSON bodies ({error: string}) rather than statusText:
-// HTTP/2 does not transmit reason phrases, so statusText is invisible in production.
-// The status is generic so each error status stays distinct from 200 in the route's response type.
-function apiError<S extends ContentfulStatusCode>(c: Context, status: S, error: string) {
-    return c.json({error}, status)
-}
-
-
 /******************************************************************************
  * Search endpoint
  *****************************************************************************/
 
 const searchRoutes = new Hono<Bindings>()
-    .get('/search', validator('query', (value): {q: string, limit?: number, offset?: number} => ({
-        q: queryValue(value.q)?.trim() ?? '',
-        limit: queryInt(value.limit),
-        offset: queryInt(value.offset),
-    })), async (c) => {
-        const {q: query, limit = 20, offset = 0} = c.req.valid('query')
+    .get('/search', queryParams(SearchQuerySchema), async (c) => {
+        const {q: query = '', limit = 20, offset = 0} = c.req.valid('query')
         if (query.length < 3) {
             return c.json([], 200)
         }
 
         const results = await searchFeedItems(c.env.DB, query, { limit, offset })
 
-        return c.json(results.map(item => new ClientFeedItemPreview(item)), 200)
+        return c.json(results.map(item => toClientItemPreview(item)), 200)
     })
 
 /******************************************************************************
@@ -188,13 +151,9 @@ const feedRoutes = new Hono<Bindings>()
     .get('/feed', async (c) => {
         const feeds = await getFeeds(c.env.DB)
 
-        return c.json(feeds.map(feed => new ClientFeed(feed)), 200)
+        return c.json(feeds.map(feed => toClientFeed(feed)), 200)
     })
-    .post('/feed', validator('json', (value: unknown, c) => {
-        const url = isRecord(value) ? optionalString(value.url) : undefined
-        if (!url) return apiError(c, 400, 'url is required')
-        return {url}
-    }), async (c) => {
+    .post('/feed', jsonBody(FeedCreateSchema), async (c) => {
         const db = c.env.DB;
         const cache_bucket = c.env.RSS_CACHE_BUCKET;
         const queue = c.env.FEED_PROCESSING_QUEUE;
@@ -276,47 +235,13 @@ const feedRoutes = new Hono<Bindings>()
 
         const feed = await ServerFeed.get(c.env.DB, feedGuid)
 
-        return feed ? c.json(new ClientFeed(feed), 200) : apiError(c, 404, `No feed found with guid: ${feedGuid}`)
+        return feed ? c.json(toClientFeed(feed), 200) : apiError(c, 404, `No feed found with guid: ${feedGuid}`)
     })
-    .patch('/feed/:guid', validator('json', (value: unknown, c) => {
-        if (!isRecord(value)) return apiError(c, 400, 'Request body must be a JSON object')
-        for (const key of Object.keys(value)) {
-            if (!['categories', 'alias', 'notify_enabled'].includes(key)) {
-                return apiError(c, 422, `Cannot update the feed field: ${key}`)
-            }
-        }
-        const update: {categories?: string[], alias?: string, notify_enabled?: boolean} = {}
-        if ('categories' in value) {
-            if (!isStringArray(value.categories)) {
-                return apiError(c, 422, 'categories must be a list of strings')
-            }
-            if (value.categories.some(category => category.includes(','))) {
-                return apiError(c, 422, 'Category names cannot contain commas')
-            }
-            update.categories = value.categories
-        }
-        if ('alias' in value) {
-            update.alias = optionalString(value.alias) ?? ''
-        }
-        if ('notify_enabled' in value) {
-            update.notify_enabled = Boolean(value.notify_enabled)
-        }
-        return update
-    }), async (c) => {
+    .patch('/feed/:guid', jsonBody(FeedPatchSchema, {entity: 'feed'}), async (c) => {
         await updateFeed(c.env.DB, c.req.param('guid'), c.req.valid('json'))
         return c.body(null, 200)
     })
-    .get('/feed/:guid/feeditem', validator('query', (value, c) => {
-        const page = pageQuery(value)
-        if (!page) return apiError(c, 400, 'Invalid cursor')
-        const rawSortOrder = queryValue(value.sort_order)
-        const sortOrder: 'asc' | 'desc' | undefined = rawSortOrder === 'asc' || rawSortOrder === 'desc' ? rawSortOrder : undefined
-        return {
-            ...page,
-            include_finished: queryBool(value.include_finished),
-            sort_order: sortOrder,
-        }
-    }), async (c) => {
+    .get('/feed/:guid/feeditem', queryParams(FeedItemsQuerySchema.refine(validCursor, 'Invalid cursor')), async (c) => {
         const query = c.req.valid('query')
         const page = await getFeedItemsForFeed(c.env.DB, c.req.param('guid'), {
             ...pageOptions(query),
@@ -331,15 +256,7 @@ const feedRoutes = new Hono<Bindings>()
  *****************************************************************************/
 
 const feedItemRoutes = new Hono<Bindings>()
-    .get('/feeditem', validator('query', (value, c) => {
-        const page = pageQuery(value)
-        if (!page) return apiError(c, 400, 'Invalid cursor')
-        const stream = queryValue(value.stream)
-        const bookmarked = queryBool(value.bookmarked)
-        if (stream !== undefined && bookmarked) return apiError(c, 400, 'bookmarked and stream cannot be combined')
-        const query: PageQuery & {bookmarked?: boolean, stream?: string} = {...page, bookmarked, stream}
-        return query
-    }), async (c) => {
+    .get('/feeditem', queryParams(ItemListQuerySchema.refine(validCursor, 'Invalid cursor')), async (c) => {
         const query = c.req.valid('query')
         // A stream (src/lib/streams.ts); without one, the unfinished items
         // (as before streams; old clients ask for that) or the bookmarks.
@@ -361,7 +278,7 @@ const feedItemRoutes = new Hono<Bindings>()
 
         const feedItem = await ServerFeedItem.get(c.env.DB, guid)
 
-        return feedItem ? c.json(new ClientFeedItem(feedItem), 200) : apiError(c, 404, `No feed item found with guid: ${guid}`)
+        return feedItem ? c.json(toClientItem(feedItem), 200) : apiError(c, 404, `No feed item found with guid: ${guid}`)
     })
     .get('/feeditem/:guid/media', async (c) => {
         const guid = c.req.param('guid')
@@ -454,12 +371,9 @@ const feedItemRoutes = new Hono<Bindings>()
         let transcripts = await listTranscriptsForItem(c.env.DB, guid)
         // Without this, a request whose Workflow died would be polled forever.
         if (workflow) transcripts = await Promise.all(transcripts.map(t => failIfOrphaned(c.env, workflow, t)))
-        return c.json(transcripts.map(t => new ClientTranscript(t)), 200)
+        return c.json(transcripts.map(t => toClientTranscript(t)), 200)
     })
-    .post('/feeditem/:guid/transcript', validator('json', (value: unknown): {model?: string, language?: string} => ({
-        model: isRecord(value) ? optionalString(value.model) : undefined,
-        language: isRecord(value) ? optionalString(value.language) : undefined,
-    })), async (c) => {
+    .post('/feeditem/:guid/transcript', jsonBody(TranscriptRequestSchema), async (c) => {
         const guid = c.req.param('guid')
         const body = c.req.valid('json')
 
@@ -486,7 +400,7 @@ const feedItemRoutes = new Hono<Bindings>()
         const active = await getActiveTranscriptRequest(c.env.DB, guid, model)
         const existing = active && await failIfOrphaned(c.env, workflow, active)
         if (existing && existing.status !== 'error') {
-            return c.json(new ClientTranscript(existing), 200)
+            return c.json(toClientTranscript(existing), 200)
         }
 
         const transcript = await createTranscriptRequest(
@@ -505,7 +419,7 @@ const feedItemRoutes = new Hono<Bindings>()
             return apiError(c, 500, 'Failed to start transcription')
         }
 
-        return c.json(new ClientTranscript(transcript), 202)
+        return c.json(toClientTranscript(transcript), 202)
     })
     .get('/transcript/:id', async (c) => {
         const id = parseInt(c.req.param('id'))
@@ -516,33 +430,17 @@ const feedItemRoutes = new Hono<Bindings>()
         if (!transcript) {
             return apiError(c, 404, `No transcript found with id: ${id}`)
         }
-        return c.json(new ClientTranscriptFull(transcript), 200)
+        return c.json(toClientTranscriptFull(transcript), 200)
     })
     .get('/feeditem/:guid/adjacent', async (c) => {
         const guid = c.req.param('guid')
         const {prev, next} = await getAdjacentFeedItems(c.env.DB, guid)
         return c.json({
-            prev: prev ? new ClientFeedItemPreview(prev) : null,
-            next: next ? new ClientFeedItemPreview(next) : null,
+            prev: prev ? toClientItemPreview(prev) : null,
+            next: next ? toClientItemPreview(next) : null,
         }, 200)
     })
-    .patch('/feeditem/:guid', validator('json', (value: unknown, c) => {
-        if (!isRecord(value)) return apiError(c, 400, 'Request body must be a JSON object')
-        const update: {finished?: boolean, progress?: number, bookmarked?: boolean} = {}
-        for (const key of Object.keys(value)) {
-            if (!['finished', 'progress', 'bookmarked'].includes(key)) {
-                return apiError(c, 422, `Cannot update the feed item field: ${key}`)
-            }
-        }
-        if ('finished' in value) update.finished = Boolean(value.finished)
-        if ('progress' in value) {
-            const progress = optionalNumber(value.progress)
-            if (progress === undefined) return apiError(c, 422, 'progress must be a number')
-            update.progress = progress
-        }
-        if ('bookmarked' in value) update.bookmarked = Boolean(value.bookmarked)
-        return update
-    }), async (c) => {
+    .patch('/feeditem/:guid', jsonBody(ItemPatchSchema, {entity: 'feed item'}), async (c) => {
         const guid = c.req.param('guid')
         const updatedAt = await updateFeedItem(c.env.DB, guid, c.req.valid('json'))
         if (updatedAt === null) return apiError(c, 404, `No feed item found with guid: ${guid}`)
@@ -553,24 +451,9 @@ const feedItemRoutes = new Hono<Bindings>()
  * Stream endpoints: the built-in streams and the user's (src/lib/streams.ts)
  *****************************************************************************/
 
-const MAX_STREAM_TITLE = 100
-
-function streamTitle(value: unknown): string | null {
-    if (typeof value !== 'string') return null
-    const title = value.trim()
-    return title.length > 0 && title.length <= MAX_STREAM_TITLE ? title : null
-}
-
-function streamSort(value: unknown): StreamSort | null {
-    return value === 'date-desc' || value === 'date-asc' ? value : null
-}
-
 /******************************************************************************
  * Delta sync: the items changed since the app last asked
  *****************************************************************************/
-
-const MAX_CHANGES_PAGE = 200
-const VERSION_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/
 
 const changesRoutes = new Hono<Bindings>()
     /**
@@ -579,15 +462,7 @@ const changesRoutes = new Hono<Bindings>()
      * starts once there is no `next_cursor`. Without `updated_since`, no items,
      * only `until` (the newest version there is), so a first sync starts now.
      */
-    .get('/changes', validator('query', (value, c) => {
-        const since = queryValue(value.updated_since) || undefined
-        if (since !== undefined && !VERSION_PATTERN.test(since)) return apiError(c, 400, 'Invalid updated_since')
-        const cursor = queryValue(value.cursor) || undefined
-        if (cursor && !decodeCursor(cursor)) return apiError(c, 400, 'Invalid cursor')
-        const limit = Math.min(Math.max(queryInt(value.limit) ?? MAX_CHANGES_PAGE, 1), MAX_CHANGES_PAGE)
-        const query: {updated_since?: string, cursor?: string, limit?: number} = {updated_since: since, cursor, limit}
-        return query
-    }), async (c) => {
+    .get('/changes', queryParams(ChangesQuerySchema.refine(validCursor, 'Invalid cursor')), async (c) => {
         const query = c.req.valid('query')
         if (!query.updated_since) {
             return c.json({items: [] as ClientFeedItemPreview[], next_cursor: null as string | null, until: await getLatestItemVersion(c.env.DB)}, 200)
@@ -598,7 +473,7 @@ const changesRoutes = new Hono<Bindings>()
         })
         const last = page.items[page.items.length - 1]
         return c.json({
-            items: page.items.map(item => new ClientFeedItemPreview(item)),
+            items: page.items.map(item => toClientItemPreview(item)),
             next_cursor: page.nextCursor,
             until: last?.updated_at ?? query.updated_since,
         }, 200)
@@ -608,49 +483,12 @@ const streamRoutes = new Hono<Bindings>()
     .get('/stream', async (c) => {
         return c.json({items: [...builtinClientStreams(), ...await listUserStreams(c.env.DB)]}, 200)
     })
-    .post('/stream', validator('json', (value: unknown, c) => {
-        if (!isRecord(value)) return apiError(c, 400, 'Request body must be a JSON object')
-        const title = streamTitle(value.title)
-        if (title === null) return apiError(c, 422, `title must be 1 to ${MAX_STREAM_TITLE} characters`)
-        const filter = parseItemFilter(value.filter)
-        if (!filter.ok) return apiError(c, 422, filter.error)
-        const sort = value.sort === undefined ? 'date-desc' : streamSort(value.sort)
-        if (sort === null) return apiError(c, 422, 'sort must be date-desc or date-asc')
-        return {title, filter: filter.filter, sort}
-    }), async (c) => {
+    .post('/stream', jsonBody(StreamCreateSchema), async (c) => {
         const stream = await createUserStream(c.env.DB, c.req.valid('json'))
         if (!stream) return apiError(c, 409, `There can be at most ${MAX_USER_STREAMS} streams`)
         return c.json(stream, 201)
     })
-    .patch('/stream/:id', validator('json', (value: unknown, c) => {
-        if (!isRecord(value)) return apiError(c, 400, 'Request body must be a JSON object')
-        const patch: StreamPatch = {}
-        for (const key of Object.keys(value)) {
-            if (!['title', 'filter', 'sort', 'position'].includes(key)) return apiError(c, 422, `Cannot update the stream field: ${key}`)
-        }
-        if ('title' in value) {
-            const title = streamTitle(value.title)
-            if (title === null) return apiError(c, 422, `title must be 1 to ${MAX_STREAM_TITLE} characters`)
-            patch.title = title
-        }
-        if ('filter' in value) {
-            const filter = parseItemFilter(value.filter)
-            if (!filter.ok) return apiError(c, 422, filter.error)
-            patch.filter = filter.filter
-        }
-        if ('sort' in value) {
-            const sort = streamSort(value.sort)
-            if (sort === null) return apiError(c, 422, 'sort must be date-desc or date-asc')
-            patch.sort = sort
-        }
-        if ('position' in value) {
-            if (typeof value.position !== 'number' || !Number.isInteger(value.position) || value.position < 0) {
-                return apiError(c, 422, 'position must be a whole number, 0 or more')
-            }
-            patch.position = value.position
-        }
-        return patch
-    }), async (c) => {
+    .patch('/stream/:id', jsonBody(StreamPatchSchema, {entity: 'stream'}), async (c) => {
         const id = c.req.param('id')
         if (builtinStream(id)) return apiError(c, 400, 'Built-in streams cannot be changed')
         const stream = await updateUserStream(c.env.DB, id, c.req.valid('json'))
@@ -672,7 +510,7 @@ async function hydrateQueueItems(db: D1Database, guids: string[]) {
     const items = await Promise.all(guids.map(guid => ServerFeedItem.get(db, guid)))
     return items
         .filter((item): item is ServerFeedItem => item !== null)
-        .map(item => new ClientFeedItemPreview(item))
+        .map(item => toClientItemPreview(item))
 }
 
 const queueRoutes = new Hono<Bindings>()
@@ -681,12 +519,7 @@ const queueRoutes = new Hono<Bindings>()
         const guids = await queue.getItems()
         return c.json({items: await hydrateQueueItems(c.env.DB, guids)}, 200)
     })
-    .post('/queue', validator('json', (value: unknown, c) => {
-        const feedItemId = isRecord(value) ? optionalString(value.feedItemId) : undefined
-        if (!feedItemId) return apiError(c, 400, 'feedItemId is required')
-        const position = isRecord(value) ? optionalNumber(value.position) : undefined
-        return {feedItemId, ...(position !== undefined ? {position} : {})}
-    }), async (c) => {
+    .post('/queue', jsonBody(QueueAddSchema), async (c) => {
         const db = c.env.DB
         const {feedItemId, position} = c.req.valid('json')
 
@@ -710,11 +543,7 @@ const queueRoutes = new Hono<Bindings>()
 
         return c.json({items: await hydrateQueueItems(db, guids)}, 201)
     })
-    .patch('/queue/:guid', validator('json', (value: unknown, c) => {
-        const position = isRecord(value) ? optionalNumber(value.position) : undefined
-        if (position === undefined) return apiError(c, 400, 'position is required')
-        return {position}
-    }), async (c) => {
+    .patch('/queue/:guid', jsonBody(QueueMoveSchema), async (c) => {
         const feedItemGuid = c.req.param('guid')
         const {position} = c.req.valid('json')
 
@@ -730,9 +559,7 @@ const queueRoutes = new Hono<Bindings>()
 
         return c.json({items: await hydrateQueueItems(c.env.DB, guids)}, 200)
     })
-    .delete('/queue', validator('query', (value): {keepFirst?: boolean} => ({
-        keepFirst: queryBool(value.keepFirst),
-    })), async (c) => {
+    .delete('/queue', queryParams(QueueClearQuerySchema), async (c) => {
         const {keepFirst = false} = c.req.valid('query')
         const queue = getQueue(c.env)
 
@@ -793,13 +620,9 @@ const commandRoutes = new Hono<Bindings>()
  *****************************************************************************/
 
 const notificationRoutes = new Hono<Bindings>()
-    .get('/notification', validator('query', (value): {include_dismissed?: boolean, limit?: number} => ({
-        include_dismissed: queryBool(value.include_dismissed),
-        limit: queryInt(value.limit),
-    })), async (c) => {
+    .get('/notification', queryParams(NotificationQuerySchema), async (c) => {
         const db = c.env.DB
-        const {include_dismissed: includeDismissed = false, limit: requested = 50} = c.req.valid('query')
-        const limit = Math.max(1, Math.min(200, requested))
+        const {include_dismissed: includeDismissed = false, limit = 50} = c.req.valid('query')
 
         const [items, unreadCount] = await Promise.all([
             getNotifications(db, {limit, includeDismissed}),
@@ -825,34 +648,7 @@ const notificationRoutes = new Hono<Bindings>()
  * Push subscription endpoints
  *****************************************************************************/
 
-// Hosts of the major web-push services. Endpoints from any other host are
-// rejected to keep this open endpoint from being used to register
-// attacker-controlled URLs that the worker would later POST to.
-const PUSH_SERVICE_HOST_PATTERNS: RegExp[] = [
-    /(?:^|\.)push\.services\.mozilla\.com$/i, // Firefox / Mozilla autopush
-    /^fcm\.googleapis\.com$/i,                // Chrome / Edge (FCM)
-    /(?:^|\.)notify\.windows\.com$/i,         // Edge (WNS)
-    /(?:^|\.)push\.apple\.com$/i,             // Safari (APNs)
-    /(?:^|\.)pushservice\.google\.com$/i,     // legacy Chrome / GCM
-]
-
 const MAX_PUSH_SUBSCRIPTIONS = 50
-const MAX_PUSH_FIELD_LENGTH = 2048
-
-function validatePushEndpoint(endpoint: string): string | null {
-    if (endpoint.length > MAX_PUSH_FIELD_LENGTH) return 'endpoint is too long'
-    let url: URL
-    try {
-        url = new URL(endpoint)
-    } catch {
-        return 'endpoint is not a valid URL'
-    }
-    if (url.protocol !== 'https:') return 'endpoint must be https'
-    if (!PUSH_SERVICE_HOST_PATTERNS.some(re => re.test(url.hostname))) {
-        return 'endpoint host is not a recognized push service'
-    }
-    return null
-}
 
 const pushRoutes = new Hono<Bindings>()
     .get('/push/vapid-public-key', (c) => {
@@ -863,25 +659,8 @@ const pushRoutes = new Hono<Bindings>()
         }
         return c.json({key}, 200)
     })
-    .post('/push/subscription', validator('json', (value: unknown, c) => {
-        const endpoint = isRecord(value) ? optionalString(value.endpoint) : undefined
-        const keys = isRecord(value) && isRecord(value.keys) ? value.keys : undefined
-        const p256dh = keys ? optionalString(keys.p256dh) : undefined
-        const auth = keys ? optionalString(keys.auth) : undefined
-        if (!endpoint || !p256dh || !auth) {
-            return apiError(c, 400, 'endpoint, keys.p256dh, and keys.auth are required')
-        }
-        return {endpoint, keys: {p256dh, auth}}
-    }), async (c) => {
+    .post('/push/subscription', jsonBody(PushSubscriptionSchema), async (c) => {
         const {endpoint, keys} = c.req.valid('json')
-        const endpointError = validatePushEndpoint(endpoint)
-        if (endpointError) {
-            return apiError(c, 400, endpointError)
-        }
-        if (keys.p256dh.length > MAX_PUSH_FIELD_LENGTH || keys.auth.length > MAX_PUSH_FIELD_LENGTH) {
-            return apiError(c, 400, 'subscription key is too long')
-        }
-
         // Cap the table to prevent unbounded growth from an unauthenticated endpoint.
         // Existing rows can still be updated (re-subscription with the same endpoint).
         const existing = await countPushSubscriptions(c.env.DB)
@@ -895,9 +674,7 @@ const pushRoutes = new Hono<Bindings>()
         await upsertPushSubscription(c.env.DB, endpoint, keys.p256dh, keys.auth)
         return c.body(null, 201)
     })
-    .delete('/push/subscription', validator('json', (value: unknown): {endpoint?: string} => ({
-        endpoint: isRecord(value) ? optionalString(value.endpoint) : undefined,
-    })), async (c) => {
+    .delete('/push/subscription', jsonBody(PushEndpointSchema), async (c) => {
         const endpoint = c.req.valid('json').endpoint ?? c.req.query('endpoint')
         if (!endpoint) {
             return apiError(c, 400, 'endpoint is required')
@@ -905,9 +682,7 @@ const pushRoutes = new Hono<Bindings>()
         await deletePushSubscription(c.env.DB, endpoint)
         return c.body(null, 200)
     })
-    .post('/push/test', validator('json', (value: unknown): {endpoint?: string} => ({
-        endpoint: isRecord(value) ? optionalString(value.endpoint) : undefined,
-    })), async (c) => {
+    .post('/push/test', jsonBody(PushEndpointSchema), async (c) => {
         const data = c.req.valid('json')
 
         const context = await loadPushFanOutContext(c.env)
@@ -972,74 +747,13 @@ const requestContext = createMiddleware<Bindings>(async (c, next) => {
     c.header('X-Request-Id', requestId)
 })
 
-const MAX_CLIENT_LOG_EVENTS = 25
-const MAX_CLIENT_LOG_DETAILS = 30
-const MAX_CLIENT_LOG_STRING = 2000
-const MAX_CLIENT_LOG_STACK = 8000
-
-type ClientLogLevel = 'error' | 'warn' | 'info'
-type ClientLogDetail = string | number | boolean | null
-
-/** One frontend report; see src/telemetry.ts. */
-interface ClientLogEvent {
-    level: ClientLogLevel
-    message: string
-    /** The X-Request-Id of the API call the report is about, if any. */
-    requestId?: string
-    stack?: string
-    /** The page the report came from. */
-    url?: string
-    /** When the client saw it (ISO timestamp). */
-    at?: string
-    details?: Record<string, ClientLogDetail>
-}
-
-function truncate(value: string, max = MAX_CLIENT_LOG_STRING) {
-    return value.length > max ? `${value.slice(0, max)}…` : value
-}
-
-function parseClientLogEvent(value: unknown): ClientLogEvent | null {
-    if (!isRecord(value)) return null
-    const message = optionalString(value.message)
-    if (!message) return null
-    const level = value.level === 'warn' || value.level === 'info' ? value.level : 'error'
-    const stack = optionalString(value.stack)
-    const url = optionalString(value.url)
-    const at = optionalString(value.at)
-    let details: Record<string, ClientLogDetail> | undefined
-    if (isRecord(value.details)) {
-        details = {}
-        for (const [key, detail] of Object.entries(value.details).slice(0, MAX_CLIENT_LOG_DETAILS)) {
-            if (typeof detail === 'string') details[truncate(key, 100)] = truncate(detail)
-            else if (typeof detail === 'number' || typeof detail === 'boolean' || detail === null) details[truncate(key, 100)] = detail
-        }
-    }
-    return {
-        level,
-        message: truncate(message),
-        requestId: sanitizeId(optionalString(value.requestId)),
-        stack: stack ? truncate(stack, MAX_CLIENT_LOG_STACK) : undefined,
-        url: url ? truncate(url) : undefined,
-        at: at ? truncate(at, 40) : undefined,
-        details,
-    }
-}
-
 const clientLogRoutes = new Hono<Bindings>()
-    .post('/client-log', validator('json', (value: unknown, c) => {
-        const events = isRecord(value) ? value.events : undefined
-        if (!Array.isArray(events)) return apiError(c, 400, 'events must be an array')
-        return {
-            events: events.slice(0, MAX_CLIENT_LOG_EVENTS)
-                .map(parseClientLogEvent)
-                .filter((event): event is ClientLogEvent => event !== null),
-        }
-    }), (c) => {
+    .post('/client-log', jsonBody(ClientLogSchema), (c) => {
         const userAgent = c.req.header('user-agent')
         for (const event of c.req.valid('json').events) {
             // A report about an API call is filed under that call's requestId,
             // next to the backend's own lines for it.
-            withLogContext({requestId: event.requestId ?? null}, () => log[event.level](`Client: ${event.message}`, {
+            withLogContext({requestId: sanitizeId(event.requestId) ?? null}, () => log[event.level](`Client: ${event.message}`, {
                 source: 'client',
                 pageUrl: event.url,
                 clientTime: event.at,

@@ -1,7 +1,7 @@
 import {env} from 'cloudflare:workers'
 import {afterEach, beforeEach, describe, expect, test, vi} from 'vitest'
 import {setFeedItemSummary} from './crud'
-import {ClientFeedItemPreview, ServerFeedItem} from './models'
+import {ServerFeedItem, toClientItemPreview} from './models'
 import {planSummaries, SUMMARY_MODEL, summarizeFeedItem, summarySourceHash} from './summary'
 import {runTask} from './tasks'
 import {resetStorage, seedFeed, seedFeedItem, testEnv} from './testing/fixtures'
@@ -42,7 +42,7 @@ describe('summarizeFeedItem', () => {
         expect(messages[1].content).not.toContain('<p>')
 
         expect(await stored('ep')).toEqual({summary: 'A show about bees.', summary_source_hash: await summarySourceHash(LONG)})
-        const preview = new ClientFeedItemPreview((await ServerFeedItem.get(db, 'ep'))!)
+        const preview = toClientItemPreview((await ServerFeedItem.get(db, 'ep'))!)
         expect(preview.summary).toBe('A show about bees.')
     })
 

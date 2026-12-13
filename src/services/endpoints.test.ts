@@ -189,11 +189,14 @@ describe('POST /api/feed', () => {
 
     test('requires a url', async () => {
         const {env} = testEnv()
-        await expectError(await app.request('/api/feed', {method: 'POST'}, env), 400, 'url is required')
-        await expectError(await app.request('/api/feed', {method: 'POST', body: JSON.stringify({url}), headers: {'content-type': 'text/plain'}}, env), 400, 'url is required')
-        await expectError(await json('/api/feed', 'POST', {}, env), 400, 'url is required')
-        await expectError(await json('/api/feed', 'POST', {url: 42}, env), 400, 'url is required')
-        await expectError(await json('/api/feed', 'POST', [url], env), 400, 'url is required')
+        // A request without a JSON body counts as an empty object.
+        await expectError(await app.request('/api/feed', {method: 'POST'}, env), 422, 'url is required')
+        await expectError(await app.request('/api/feed', {method: 'POST', body: JSON.stringify({url}), headers: {'content-type': 'text/plain'}}, env), 422, 'url is required')
+        await expectError(await json('/api/feed', 'POST', {}, env), 422, 'url is required')
+        await expectError(await json('/api/feed', 'POST', {url: 42}, env), 422, 'url is required')
+        await expectError(await json('/api/feed', 'POST', {url: '  '}, env), 422, 'url is required')
+        await expectError(await json('/api/feed', 'POST', {url: `https://example.com/${'x'.repeat(2048)}`}, env), 422, 'url is too long')
+        await expectError(await json('/api/feed', 'POST', [url], env), 400, 'Request body must be a JSON object')
     })
 
     test('502s with a specific message when the URL is behind bot protection', async () => {
@@ -310,6 +313,15 @@ describe('PATCH /api/feed/:guid', () => {
         await expectError(await json('/api/feed/feed-a', 'PATCH', {categories: 'x'}, env), 422, 'categories must be a list of strings')
         await expectError(await json('/api/feed/feed-a', 'PATCH', {categories: ['a', 1]}, env), 422, 'categories must be a list of strings')
         await expectError(await json('/api/feed/feed-a', 'PATCH', {categories: ['a,b']}, env), 422, 'Category names cannot contain commas')
+        await expectError(await json('/api/feed/feed-a', 'PATCH', {categories: [' ']}, env), 422, 'Category names cannot be empty')
+        await expectError(await json('/api/feed/feed-a', 'PATCH', {categories: ['x'.repeat(101)]}, env), 422, 'Category names can be at most 100 characters')
+    })
+
+    test('rejects values of the wrong type, rather than coercing them', async () => {
+        const {env} = testEnv()
+        await expectError(await json('/api/feed/feed-a', 'PATCH', {notify_enabled: 'yes'}, env), 422, 'notify_enabled must be true or false')
+        await expectError(await json('/api/feed/feed-a', 'PATCH', {alias: 5}, env), 422, 'alias must be a string')
+        await expectError(await json('/api/feed/feed-a', 'PATCH', {alias: 'x'.repeat(201)}, env), 422, 'alias can be at most 200 characters')
     })
 
     test('an empty update is a no-op', async () => {
@@ -326,11 +338,12 @@ describe('PATCH /api/feed/:guid', () => {
         await seedFeed({guid: 'feed-a'})
         const {env} = testEnv()
 
-        expect((await json('/api/feed/feed-a', 'PATCH', {categories: ['a', 'b'], alias: 'mine', notify_enabled: 'yes'}, env)).status).toBe(200)
+        expect((await json('/api/feed/feed-a', 'PATCH', {categories: [' a ', 'b'], alias: ' mine ', notify_enabled: true}, env)).status).toBe(200)
         expect(await db.prepare('SELECT categories, alias, notify_enabled FROM feed WHERE guid = ?').bind('feed-a').first())
             .toEqual({categories: 'a,b', alias: 'mine', notify_enabled: 1})
 
-        expect((await json('/api/feed/feed-a', 'PATCH', {alias: 5, notify_enabled: false}, env)).status).toBe(200)
+        // A null alias clears it.
+        expect((await json('/api/feed/feed-a', 'PATCH', {alias: null, notify_enabled: false}, env)).status).toBe(200)
         expect(await db.prepare('SELECT categories, alias, notify_enabled FROM feed WHERE guid = ?').bind('feed-a').first())
             .toEqual({categories: 'a,b', alias: '', notify_enabled: 0})
     })
@@ -937,8 +950,13 @@ describe('PATCH /api/feeditem/:guid', () => {
         const {env} = testEnv()
         await expectError(await json('/api/feeditem/item-a', 'PATCH', 'nope', env), 400, 'Request body must be a JSON object')
         await expectError(await json('/api/feeditem/item-a', 'PATCH', {title: 'x'}, env), 422, 'Cannot update the feed item field: title')
-        await expectError(await json('/api/feeditem/item-a', 'PATCH', {progress: '12'}, env), 422, 'progress must be a number')
-        await expectError(await json('/api/feeditem/item-a', 'PATCH', {progress: null}, env), 422, 'progress must be a number')
+        await expectError(await json('/api/feeditem/item-a', 'PATCH', {progress: '12'}, env), 422, 'progress must be a number from 0 to 1')
+        await expectError(await json('/api/feeditem/item-a', 'PATCH', {progress: null}, env), 422, 'progress must be a number from 0 to 1')
+        await expectError(await json('/api/feeditem/item-a', 'PATCH', {progress: {a: 1}}, env), 422, 'progress must be a number from 0 to 1')
+        await expectError(await json('/api/feeditem/item-a', 'PATCH', {progress: 1.5}, env), 422, 'progress must be a number from 0 to 1')
+        await expectError(await json('/api/feeditem/item-a', 'PATCH', {progress: -0.1}, env), 422, 'progress must be a number from 0 to 1')
+        await expectError(await json('/api/feeditem/item-a', 'PATCH', {finished: 1}, env), 422, 'finished must be true or false')
+        await expectError(await json('/api/feeditem/item-a', 'PATCH', {bookmarked: 'true'}, env), 422, 'bookmarked must be true or false')
     })
 
     test('answers with the item\'s version', async () => {
@@ -972,13 +990,13 @@ describe('PATCH /api/feeditem/:guid', () => {
         await seedFeedItem('feed-a', {guid: 'item-a'})
         const {env} = testEnv()
 
-        expect((await json('/api/feeditem/item-a', 'PATCH', {finished: 1, progress: 12.5, bookmarked: true}, env)).status).toBe(200)
+        expect((await json('/api/feeditem/item-a', 'PATCH', {finished: true, progress: 0.75, bookmarked: true}, env)).status).toBe(200)
         expect(await db.prepare('SELECT finished, progress, bookmarked FROM feed_item WHERE guid = ?').bind('item-a').first())
-            .toEqual({finished: 1, progress: 12.5, bookmarked: 1})
+            .toEqual({finished: 1, progress: 0.75, bookmarked: 1})
 
         expect((await json('/api/feeditem/item-a', 'PATCH', {finished: false}, env)).status).toBe(200)
         expect(await db.prepare('SELECT finished, progress, bookmarked FROM feed_item WHERE guid = ?').bind('item-a').first())
-            .toEqual({finished: 0, progress: 12.5, bookmarked: 1})
+            .toEqual({finished: 0, progress: 0.75, bookmarked: 1})
     })
 })
 
@@ -1014,7 +1032,9 @@ describe('queue routes', () => {
         await seedPodcast()
         const {env} = testEnv()
 
-        await expectError(await json('/api/queue', 'POST', {}, env), 400, 'feedItemId is required')
+        await expectError(await json('/api/queue', 'POST', {}, env), 422, 'feedItemId is required')
+        await expectError(await json('/api/queue', 'POST', {feedItemId: 'ep-1', position: -1}, env), 422, 'position must be a whole number, 0 or more')
+        await expectError(await json('/api/queue', 'POST', {feedItemId: 'ep-1', position: 1.5}, env), 422, 'position must be a whole number, 0 or more')
         await expectError(await json('/api/queue', 'POST', {feedItemId: 'nope'}, env), 404, 'No feed item found with id: nope')
         await expectError(await json('/api/queue', 'POST', {feedItemId: 'post-1'}, env), 400, 'Only podcast feed items can be queued')
         expect(await queued(await app.request('/api/queue', {}, env))).toEqual([])
@@ -1050,8 +1070,8 @@ describe('queue routes', () => {
         const {env} = testEnv()
         for (const feedItemId of ['ep-1', 'ep-2', 'ep-3']) await json('/api/queue', 'POST', {feedItemId}, env)
 
-        await expectError(await json('/api/queue/ep-3', 'PATCH', {}, env), 400, 'position is required')
-        await expectError(await json('/api/queue/ep-3', 'PATCH', {position: '0'}, env), 400, 'position is required')
+        await expectError(await json('/api/queue/ep-3', 'PATCH', {}, env), 422, 'position must be a whole number, 0 or more')
+        await expectError(await json('/api/queue/ep-3', 'PATCH', {position: '0'}, env), 422, 'position must be a whole number, 0 or more')
         expect(await queued(await json('/api/queue/ep-3', 'PATCH', {position: 0}, env))).toEqual(['ep-3', 'ep-1', 'ep-2'])
     })
 
@@ -1245,10 +1265,10 @@ describe('push routes', () => {
     test('POST /api/push/subscription requires the subscription fields', async () => {
         const {env} = testEnv()
         const message = 'endpoint, keys.p256dh, and keys.auth are required'
-        await expectError(await app.request('/api/push/subscription', {method: 'POST'}, env), 400, message)
-        await expectError(await json('/api/push/subscription', 'POST', {endpoint}, env), 400, message)
-        await expectError(await json('/api/push/subscription', 'POST', {endpoint, keys: {p256dh: 'p'}}, env), 400, message)
-        await expectError(await json('/api/push/subscription', 'POST', {endpoint, keys: 'nope'}, env), 400, message)
+        await expectError(await app.request('/api/push/subscription', {method: 'POST'}, env), 422, message)
+        await expectError(await json('/api/push/subscription', 'POST', {endpoint}, env), 422, message)
+        await expectError(await json('/api/push/subscription', 'POST', {endpoint, keys: {p256dh: 'p'}}, env), 422, message)
+        await expectError(await json('/api/push/subscription', 'POST', {endpoint, keys: 'nope'}, env), 422, message)
         expect(await countRows('push_subscription')).toBe(0)
     })
 
@@ -1262,15 +1282,15 @@ describe('push routes', () => {
             ['https://fcm.googleapis.com.evil.example.com/push', 'endpoint host is not a recognized push service'],
         ]
         for (const [badEndpoint, message] of cases) {
-            await expectError(await json('/api/push/subscription', 'POST', {...subscription, endpoint: badEndpoint}, env), 400, message)
+            await expectError(await json('/api/push/subscription', 'POST', {...subscription, endpoint: badEndpoint}, env), 422, message)
         }
         expect(await countRows('push_subscription')).toBe(0)
     })
 
     test('POST /api/push/subscription rejects oversized keys', async () => {
         const {env} = testEnv()
-        await expectError(await json('/api/push/subscription', 'POST', {endpoint, keys: {p256dh: 'a'.repeat(2049), auth: 'a'}}, env), 400, 'subscription key is too long')
-        await expectError(await json('/api/push/subscription', 'POST', {endpoint, keys: {p256dh: 'a', auth: 'a'.repeat(2049)}}, env), 400, 'subscription key is too long')
+        await expectError(await json('/api/push/subscription', 'POST', {endpoint, keys: {p256dh: 'a'.repeat(2049), auth: 'a'}}, env), 422, 'subscription key is too long')
+        await expectError(await json('/api/push/subscription', 'POST', {endpoint, keys: {p256dh: 'a', auth: 'a'.repeat(2049)}}, env), 422, 'subscription key is too long')
     })
 
     test('POST /api/push/subscription accepts every supported push service', async () => {
@@ -1521,7 +1541,28 @@ describe('POST /api/client-log', () => {
 
     test('rejects a body without an events array', async () => {
         const {env} = testEnv()
-        await expectError(await report({event: {}}, env), 400, 'events must be an array')
+        await expectError(await report({event: {}}, env), 422, 'events must be an array')
+    })
+})
+
+describe('request validation (src/lib/schemas/requests.ts)', () => {
+    test('a transcript request\'s model and language are bounded strings', async () => {
+        const {env} = testEnv()
+        await expectError(await json('/api/feeditem/item-a/transcript', 'POST', {model: 7}, env), 422, 'model must be a string')
+        await expectError(await json('/api/feeditem/item-a/transcript', 'POST', {language: 'x'.repeat(101)}, env), 422, 'language can be at most 100 characters')
+    })
+
+    test('a stream\'s position is a whole number, 0 or more', async () => {
+        const {env} = testEnv()
+        await expectError(await json('/api/stream/u-x', 'PATCH', {position: -1}, env), 422, 'position must be a whole number, 0 or more')
+        await expectError(await json('/api/stream/u-x', 'PATCH', {position: 0.5}, env), 422, 'position must be a whole number, 0 or more')
+    })
+
+    test('loose query parameters from old clients count as absent rather than failing', async () => {
+        const {env} = testEnv()
+        expect((await app.request('/api/feeditem?limit=lots&bookmarked=maybe', {}, env)).status).toBe(200)
+        expect((await app.request('/api/feeditem?limit=5&limit=6', {}, env)).status).toBe(200)
+        expect((await app.request('/api/notification?limit=-4&include_dismissed=1', {}, env)).status).toBe(200)
     })
 })
 

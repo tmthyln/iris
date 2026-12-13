@@ -11,21 +11,13 @@
  * Shared by the app and the Worker (both tsconfig projects include src/lib).
  */
 
-export type ReadStatus = 'unread' | 'inProgress' | 'finished'
-export type FeedType = 'podcast' | 'blog'
-export type StreamSort = 'date-desc' | 'date-asc'
+import type {ItemFilter, ReadStatus} from './schemas/filter'
 
-export interface ItemFilter {
-    /** Vocabulary version: an older filter is upgraded when parsed. */
-    v: 1
-    /** Any of these; omitted means any status. */
-    status?: ReadStatus[]
-    /** Whether the item is in the playback queue; omitted means either. */
-    queued?: boolean
-    feedType?: FeedType
-    /** Any of the feed's categories, matched whole and case-insensitively. */
-    categories?: string[]
-}
+// The filter's vocabulary is its schema (src/lib/schemas/filter.ts), which
+// also validates it on the Worker. Types only here: the app imports this
+// module at runtime, and zod stays out of its bundle.
+export type {FeedType, ItemFilter, ReadStatus} from './schemas/filter'
+export type StreamSort = 'date-desc' | 'date-asc'
 
 export interface Stream {
     id: string
@@ -50,56 +42,6 @@ export const BUILTIN_STREAMS: readonly Stream[] = [
 
 export function builtinStream(id: string): Stream | null {
     return BUILTIN_STREAMS.find(stream => stream.id === id) ?? null
-}
-
-/* ── Validation ── */
-
-const READ_STATUSES: readonly ReadStatus[] = ['unread', 'inProgress', 'finished']
-const FEED_TYPES: readonly FeedType[] = ['podcast', 'blog']
-const FIELDS = new Set(['v', 'status', 'queued', 'feedType', 'categories'])
-
-export type ParseResult = {ok: true, filter: ItemFilter} | {ok: false, error: string}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-/**
- * Validate a filter from storage or a request: known fields only, each of the
- * right type; duplicates dropped, categories lowercased. A filter without a
- * version is taken as version 1 (the first); a newer, unknown version is
- * rejected. Later versions upgrade older filters here.
- */
-export function parseItemFilter(input: unknown): ParseResult {
-    if (!isRecord(input)) return {ok: false, error: 'A filter must be an object'}
-    for (const key of Object.keys(input)) {
-        if (!FIELDS.has(key)) return {ok: false, error: `Unknown filter field: ${key}`}
-    }
-    const version = input.v ?? 1
-    if (version !== 1) return {ok: false, error: `Unsupported filter version: ${JSON.stringify(version)}`}
-
-    const filter: ItemFilter = {v: 1}
-    if (input.status !== undefined) {
-        if (!Array.isArray(input.status) || !input.status.every(s => READ_STATUSES.includes(s as ReadStatus))) {
-            return {ok: false, error: `status must be a list of: ${READ_STATUSES.join(', ')}`}
-        }
-        filter.status = [...new Set(input.status as ReadStatus[])]
-    }
-    if (input.queued !== undefined) {
-        if (typeof input.queued !== 'boolean') return {ok: false, error: 'queued must be true or false'}
-        filter.queued = input.queued
-    }
-    if (input.feedType !== undefined) {
-        if (!FEED_TYPES.includes(input.feedType as FeedType)) return {ok: false, error: `feedType must be one of: ${FEED_TYPES.join(', ')}`}
-        filter.feedType = input.feedType as FeedType
-    }
-    if (input.categories !== undefined) {
-        if (!Array.isArray(input.categories) || !input.categories.every(c => typeof c === 'string' && c.trim() !== '' && !c.includes(','))) {
-            return {ok: false, error: 'categories must be a list of names (without commas)'}
-        }
-        filter.categories = [...new Set((input.categories as string[]).map(c => c.trim().toLowerCase()))]
-    }
-    return {ok: true, filter}
 }
 
 /* ── The app's interpreter ── */

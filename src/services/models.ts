@@ -2,6 +2,7 @@ import type {D1Database, R2Bucket} from '@cloudflare/workers-types'
 import {asBoolean, asDate, asStringList} from "../lib/conversion";
 import {stripHtml} from "../lib/html";
 import {log} from "./utils/log";
+import type {ClientFeed, ClientFeedItem, ClientFeedItemPreview, ClientNotification, ClientTranscript, ClientTranscriptFull} from "../lib/schemas/responses";
 
 interface PersistOptions {
     onConflict?: 'update' | 'ignore'
@@ -377,45 +378,27 @@ export class ServerFeed extends ServerEntity {
     }
 }
 
-export class ClientFeed {
-    guid: string;
-    source_url: string;
-    title: string;
-    alias: string;
-    description: string;
-    author: string;
-    type: 'podcast' | 'blog';
-    ongoing: boolean | null;
-    active: boolean;
-    image_src: string | null;
-    image_alt: string | null;
-    last_updated: Date;
-    update_frequency: number;
-    link: string;
-    categories: string[];
-    notify_enabled: boolean;
-    has_unread: boolean;
-    has_archives: boolean;
-
-    constructor(data: ServerFeed) {
-        this.guid = data.guid
-        this.source_url = data.source_url
-        this.title = data.title
-        this.alias = data.alias
-        this.description = data.description
-        this.author = data.author
-        this.type = data.type
-        this.ongoing = data.ongoing
-        this.active = data.active
-        this.image_src = data.image_src
-        this.image_alt = data.image_alt
-        this.last_updated = data.last_updated
-        this.update_frequency = data.update_frequency
-        this.link = data.link
-        this.categories = data.categories
-        this.notify_enabled = data.notify_enabled
-        this.has_unread = data.has_unread
-        this.has_archives = data.has_archives
+/** A feed as the API answers it (`FeedSchema`, src/lib/schemas/responses.ts). */
+export function toClientFeed(data: ServerFeed): ClientFeed {
+    return {
+        guid: data.guid,
+        source_url: data.source_url,
+        title: data.title,
+        alias: data.alias,
+        description: data.description,
+        author: data.author,
+        type: data.type,
+        ongoing: data.ongoing,
+        active: data.active,
+        image_src: data.image_src,
+        image_alt: data.image_alt,
+        last_updated: data.last_updated.toISOString(),
+        update_frequency: data.update_frequency,
+        link: data.link,
+        categories: data.categories,
+        notify_enabled: data.notify_enabled,
+        has_unread: data.has_unread,
+        has_archives: data.has_archives,
     }
 }
 
@@ -562,66 +545,35 @@ export class ServerFeedItem extends ServerEntity {
     }
 }
 
-export class ClientFeedItemPreview {
-    guid: string;
-    source_feed: string;
-    season: number | null;
-    episode: number | null;
-    title: string;
-    description: string | null;
-    link: string;
-    date: Date | null;
-    enclosure_url: string | null;
-    enclosure_length: number | null;
-    enclosure_type: string | null;
-    duration: number | null;
-    duration_unit: string | null;
-    keywords: string[];
-    finished: boolean;
-    progress: number;
-    bookmarked: boolean;
-    /** The media endpoint serves the file this episode's transcripts were made from. */
-    pinned_audio: boolean;
-    /**
-     * Plain-text summary of a long description, generated in the background
-     * for previews; null when the description is short or not summarised yet.
-     */
-    summary: string | null;
-    /** Version of the item; of two copies, the one with the larger value is newer. */
-    updated_at: string;
-
-    constructor(data: ServerFeedItem) {
-        this.guid = data.guid
-        this.source_feed = data.source_feed
-        this.season = data.season
-        this.episode = data.episode
-        this.title = data.title
-        this.description = data.description
-        this.link = data.link
-        this.date = data.date
-        this.enclosure_url = data.enclosure_url
-        this.enclosure_length = data.enclosure_length
-        this.enclosure_type = data.enclosure_type
-        this.duration = data.duration
-        this.duration_unit = data.duration_unit
-        this.keywords = data.keywords
-        this.finished = data.finished
-        this.progress = data.progress
-        this.bookmarked = data.bookmarked
-        this.pinned_audio = data.pinned_audio_key !== null
-        this.summary = data.summary
-        this.updated_at = data.updated_at
+/** An item's preview as the API answers it (`FeedItemPreviewSchema`): everything but its content. */
+export function toClientItemPreview(data: ServerFeedItem): ClientFeedItemPreview {
+    return {
+        guid: data.guid,
+        source_feed: data.source_feed,
+        season: data.season,
+        episode: data.episode,
+        title: data.title,
+        description: data.description,
+        link: data.link,
+        date: data.date ? data.date.toISOString() : null,
+        enclosure_url: data.enclosure_url,
+        enclosure_length: data.enclosure_length,
+        enclosure_type: data.enclosure_type,
+        duration: data.duration,
+        duration_unit: data.duration_unit,
+        keywords: data.keywords,
+        finished: data.finished,
+        progress: data.progress,
+        bookmarked: data.bookmarked,
+        pinned_audio: data.pinned_audio_key !== null,
+        summary: data.summary,
+        updated_at: data.updated_at,
     }
 }
 
-export class ClientFeedItem extends ClientFeedItemPreview {
-    encoded_content: string;
-
-    constructor(data: ServerFeedItem) {
-        super(data);
-
-        this.encoded_content = data.encoded_content
-    }
+/** An item with its content (`FeedItemSchema`). */
+export function toClientItem(data: ServerFeedItem): ClientFeedItem {
+    return {...toClientItemPreview(data), encoded_content: data.encoded_content}
 }
 
 export type NotificationType = 'new_item' | 'updated_item'
@@ -666,17 +618,7 @@ export class ServerNotification extends ServerEntity {
     }
 }
 
-export interface ClientNotification {
-    id: number
-    type: NotificationType
-    feed_guid: string
-    feed_item_guid: string
-    feed_title: string | null
-    feed_alias: string | null
-    item_title: string | null
-    created_at: string
-    dismissed: boolean
-}
+export type {ClientNotification}
 
 export async function getCombinedTextSearchContent(db: D1Database, feedItemGuid: string, encodedContent: string) {
     const contentText = stripHtml(encodedContent)
@@ -754,45 +696,27 @@ export class ServerTranscript {
     }
 }
 
-export class ClientTranscript {
-    id: number
-    feed_item_guid: string
-    model: string
-    language: string | null
-    source_transcript_id: number | null
-    status: TranscriptStatus
-    error_message: string | null
-    requested_at: Date
-    started_at: Date | null
-    completed_at: Date | null
-    chunks_done: number
-    chunks_total: number | null
-
-    constructor(data: ServerTranscript) {
-        this.id = data.id
-        this.feed_item_guid = data.feed_item_guid
-        this.model = data.model
-        this.language = data.language
-        this.source_transcript_id = data.source_transcript_id
-        this.status = data.status
-        this.error_message = data.error_message
-        this.requested_at = data.requested_at
-        this.started_at = data.started_at
-        this.completed_at = data.completed_at
-        this.chunks_done = data.chunks_done
-        this.chunks_total = data.chunks_total
+/** A transcript's status, without its text (`TranscriptSchema`). */
+export function toClientTranscript(data: ServerTranscript): ClientTranscript {
+    return {
+        id: data.id,
+        feed_item_guid: data.feed_item_guid,
+        model: data.model,
+        language: data.language,
+        source_transcript_id: data.source_transcript_id,
+        status: data.status,
+        error_message: data.error_message,
+        requested_at: data.requested_at.toISOString(),
+        started_at: data.started_at ? data.started_at.toISOString() : null,
+        completed_at: data.completed_at ? data.completed_at.toISOString() : null,
+        chunks_done: data.chunks_done,
+        chunks_total: data.chunks_total,
     }
 }
 
-export class ClientTranscriptFull extends ClientTranscript {
-    text: string | null
-    segments_json: string | null
-
-    constructor(data: ServerTranscript) {
-        super(data)
-        this.text = data.text
-        this.segments_json = data.segments_json
-    }
+/** A transcript with its text so far (`TranscriptFullSchema`). */
+export function toClientTranscriptFull(data: ServerTranscript): ClientTranscriptFull {
+    return {...toClientTranscript(data), text: data.text, segments_json: data.segments_json}
 }
 
 export interface RawPushSubscription {

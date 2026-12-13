@@ -1,5 +1,6 @@
 import {describe, expect, it} from 'vitest'
-import {BUILTIN_STREAMS, builtinStream, matchesFilter, parseItemFilter, readStatus, type ItemFilter} from './streams'
+import {BUILTIN_STREAMS, builtinStream, matchesFilter, readStatus, type ItemFilter} from './streams'
+import {parseItemFilter} from './schemas/filter'
 
 describe('parseItemFilter', () => {
     it('accepts the vocabulary, normalising duplicates and category case', () => {

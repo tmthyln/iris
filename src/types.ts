@@ -2,6 +2,7 @@ import type {hc, InferRequestType, InferResponseType} from 'hono/client'
 // Type-only import: erased at build time, so no Worker code reaches the browser bundle.
 // tsconfig.app.json references tsconfig.cf.json to resolve it.
 import type {AppType} from './services/endpoints'
+import type {ClientLogEventInput} from './lib/schemas/requests'
 
 export type LoadingState = 'unloaded' | 'loading' | 'loaded' | 'error'
 
@@ -47,8 +48,12 @@ export type Transcript = Json<Rpc['api']['feeditem'][':guid']['transcript']['$ge
 export type TranscriptFull = Json<Rpc['api']['transcript'][':id']['$get']>
 export type TranscriptStatus = Transcript['status']
 
-/** A frontend error report, as POST /api/client-log accepts it (src/telemetry.ts). */
-export type ClientLogEvent = InferRequestType<Rpc['api']['client-log']['$post']>['json']['events'][number]
+/**
+ * A frontend error report, as POST /api/client-log accepts it (src/telemetry.ts).
+ * From the schema's input: the endpoint takes any array and keeps the reports
+ * it can read, so the route's derived input type is unknown[].
+ */
+export type ClientLogEvent = ClientLogEventInput
 
 /** One entry of a transcript's `segments_json` once parsed. */
 export interface TranscriptSegment {

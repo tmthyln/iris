@@ -1,11 +1,7 @@
 import {env} from 'cloudflare:workers'
 import {afterEach, beforeEach, describe, expect, test, vi} from 'vitest'
+import {FeedItemPreviewSchema, FeedItemSchema, FeedSchema, TranscriptFullSchema, TranscriptSchema} from '../lib/schemas/responses'
 import {
-    ClientFeed,
-    ClientFeedItem,
-    ClientFeedItemPreview,
-    ClientTranscript,
-    ClientTranscriptFull,
     getCombinedTextSearchContent,
     ServerFeed,
     ServerFeedFile,
@@ -13,6 +9,11 @@ import {
     ServerFeedSource,
     ServerNotification,
     ServerPushSubscription,
+    toClientFeed,
+    toClientItem,
+    toClientItemPreview,
+    toClientTranscript,
+    toClientTranscriptFull,
     ServerTranscript,
     type RawTranscript,
 } from './models'
@@ -147,10 +148,10 @@ describe('ServerFeed', () => {
     })
 })
 
-describe('ClientFeed', () => {
+describe('toClientFeed', () => {
     test('exposes the client fields and drops input_url', () => {
         const feed = new ServerFeed(rawFeed({guid: 'feed-a', input_url: 'https://secret', categories: 'a,b', has_unread: 1}))
-        const client = new ClientFeed(feed)
+        const client = toClientFeed(feed)
 
         expect(client).not.toHaveProperty('input_url')
         expect(client).toMatchObject({
@@ -158,8 +159,9 @@ describe('ClientFeed', () => {
             categories: ['a', 'b'],
             has_unread: true,
             has_archives: false,
-            last_updated: feed.last_updated,
+            last_updated: feed.last_updated.toISOString(),
         })
+        expect(FeedSchema.parse(client)).toEqual(client)
         expect(Object.keys(client).sort()).toEqual([
             'active', 'alias', 'author', 'categories', 'description', 'guid', 'has_archives', 'has_unread',
             'image_alt', 'image_src', 'last_updated', 'link', 'notify_enabled', 'ongoing', 'source_url',
@@ -355,18 +357,19 @@ describe('getCombinedTextSearchContent', () => {
     })
 })
 
-describe('ClientFeedItemPreview / ClientFeedItem', () => {
+describe('toClientItemPreview / toClientItem', () => {
     test('the preview omits encoded_content and the full item includes it', () => {
         const item = new ServerFeedItem(rawFeedItem('feed-a', {guid: 'item-a', encoded_content: '<p>x</p>', keywords: 'a', content_hash: 'h'}))
 
-        const preview = new ClientFeedItemPreview(item)
+        const preview = toClientItemPreview(item)
         expect(preview).not.toHaveProperty('encoded_content')
         expect(preview).not.toHaveProperty('content_hash')
-        expect(preview).toMatchObject({guid: 'item-a', keywords: ['a'], date: item.date, finished: false, bookmarked: false})
+        expect(preview).toMatchObject({guid: 'item-a', keywords: ['a'], date: item.date?.toISOString(), finished: false, bookmarked: false})
+        expect(FeedItemPreviewSchema.parse(preview)).toEqual(preview)
 
-        const full = new ClientFeedItem(item)
-        expect(full).toBeInstanceOf(ClientFeedItemPreview)
-        expect(full.encoded_content).toBe('<p>x</p>')
+        const full = toClientItem(item)
+        expect(full).toEqual({...preview, encoded_content: '<p>x</p>'})
+        expect(FeedItemSchema.parse(full)).toEqual(full)
     })
 })
 
@@ -442,15 +445,15 @@ describe('ServerTranscript', () => {
     test('client views hide or expose the transcript body', () => {
         const transcript = new ServerTranscript(raw)
 
-        const summary = new ClientTranscript(transcript)
+        const summary = toClientTranscript(transcript)
         expect(summary).not.toHaveProperty('text')
         expect(summary).not.toHaveProperty('segments_json')
-        expect(summary).toMatchObject({id: 1, status: 'processing', language: 'en', requested_at: transcript.requested_at})
+        expect(summary).toMatchObject({id: 1, status: 'processing', language: 'en', requested_at: transcript.requested_at.toISOString()})
+        expect(TranscriptSchema.parse(summary)).toEqual(summary)
 
-        const full = new ClientTranscriptFull(transcript)
-        expect(full).toBeInstanceOf(ClientTranscript)
-        expect(full.text).toBe('hello')
-        expect(full.segments_json).toBe('[]')
+        const full = toClientTranscriptFull(transcript)
+        expect(full).toEqual({...summary, text: 'hello', segments_json: '[]'})
+        expect(TranscriptFullSchema.parse(full)).toEqual(full)
     })
 })
 

@@ -1,0 +1,119 @@
+/**
+ * The wire shape of each entity the API answers with (docs/api-schemas.md).
+ * Dates are ISO strings. The mapping functions in src/services/models.ts
+ * (`toClientFeed`, …) are typed by these, and a Worker test runs a real
+ * response from every JSON endpoint through them, strictly, so a field
+ * added on one side only fails a test.
+ *
+ * Types only for the app, which derives its own from `AppType`
+ * (src/types.ts); these are what the handlers return, so the two agree.
+ */
+import {z} from 'zod'
+import {ItemFilterSchema} from './filter'
+
+const isoDate = z.iso.datetime()
+
+export const FeedSchema = z.strictObject({
+    guid: z.string(),
+    source_url: z.string(),
+    title: z.string(),
+    alias: z.string(),
+    description: z.string(),
+    author: z.string(),
+    type: z.enum(['podcast', 'blog']),
+    ongoing: z.boolean().nullable(),
+    active: z.boolean(),
+    image_src: z.string().nullable(),
+    image_alt: z.string().nullable(),
+    last_updated: isoDate,
+    update_frequency: z.number(),
+    link: z.string(),
+    categories: z.array(z.string()),
+    notify_enabled: z.boolean(),
+    has_unread: z.boolean(),
+    has_archives: z.boolean(),
+})
+
+export const FeedItemPreviewSchema = z.strictObject({
+    guid: z.string(),
+    source_feed: z.string(),
+    season: z.number().nullable(),
+    episode: z.number().nullable(),
+    title: z.string(),
+    description: z.string().nullable(),
+    link: z.string(),
+    date: isoDate.nullable(),
+    enclosure_url: z.string().nullable(),
+    enclosure_length: z.number().nullable(),
+    enclosure_type: z.string().nullable(),
+    duration: z.number().nullable(),
+    duration_unit: z.string().nullable(),
+    keywords: z.array(z.string()),
+    finished: z.boolean(),
+    progress: z.number(),
+    bookmarked: z.boolean(),
+    /** The media endpoint serves the file this episode's transcripts were made from. */
+    pinned_audio: z.boolean(),
+    /**
+     * Plain-text summary of a long description, generated in the background
+     * for previews; null when the description is short or not summarised yet.
+     */
+    summary: z.string().nullable(),
+    /** Version of the item; of two copies, the one with the larger value is newer. */
+    updated_at: z.string(),
+})
+
+export const FeedItemSchema = FeedItemPreviewSchema.extend({
+    encoded_content: z.string(),
+})
+
+export const TranscriptSchema = z.strictObject({
+    id: z.number(),
+    feed_item_guid: z.string(),
+    model: z.string(),
+    language: z.string().nullable(),
+    source_transcript_id: z.number().nullable(),
+    status: z.enum(['pending', 'processing', 'complete', 'error']),
+    error_message: z.string().nullable(),
+    requested_at: isoDate,
+    started_at: isoDate.nullable(),
+    completed_at: isoDate.nullable(),
+    chunks_done: z.number(),
+    chunks_total: z.number().nullable(),
+})
+
+export const TranscriptFullSchema = TranscriptSchema.extend({
+    text: z.string().nullable(),
+    segments_json: z.string().nullable(),
+})
+
+export const NotificationSchema = z.strictObject({
+    id: z.number(),
+    type: z.enum(['new_item', 'updated_item']),
+    feed_guid: z.string(),
+    feed_item_guid: z.string(),
+    feed_title: z.string().nullable(),
+    feed_alias: z.string().nullable(),
+    item_title: z.string().nullable(),
+    created_at: z.string(),
+    dismissed: z.boolean(),
+})
+
+/** A stream as the API answers it: built-in or the user's, one shape. */
+export const StreamSchema = z.strictObject({
+    id: z.string(),
+    title: z.string(),
+    filter: ItemFilterSchema,
+    sort: z.enum(['date-desc', 'date-asc']),
+    origin: z.enum(['builtin', 'user']),
+    /** The user's stream's version (its list's cache key has it); null for a built-in. */
+    updated_at: z.string().nullable(),
+})
+
+export type ClientFeed = z.output<typeof FeedSchema>
+export type ClientFeedItemPreview = z.output<typeof FeedItemPreviewSchema>
+export type ClientFeedItem = z.output<typeof FeedItemSchema>
+export type ClientTranscript = z.output<typeof TranscriptSchema>
+export type ClientTranscriptFull = z.output<typeof TranscriptFullSchema>
+export type ClientNotification = z.output<typeof NotificationSchema>
+export type ClientStream = z.output<typeof StreamSchema>
