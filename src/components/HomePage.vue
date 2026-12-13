@@ -72,7 +72,7 @@ async function importOpml(event: Event) {
 
     opmlImportStatus.value = null
     closeFeedAdder()
-    void feedStore.loadFeeds()
+    void feedStore.reloadFeeds()
 
     // reset file input so the same file can be re-imported
     if (opmlFileInput.value) opmlFileInput.value.value = ''

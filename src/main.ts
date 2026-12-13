@@ -5,6 +5,7 @@ import {createPinia} from "pinia";
 import {installErrorReporting} from './telemetry'
 import {useItemStore} from './stores/items.ts'
 import {announceRenewal, listenForRenewal} from './session.ts'
+import {installQueryCache, queryCacheReady} from './queryCache.ts'
 
 import './assets/styles.scss'
 
@@ -35,6 +36,8 @@ const app = createApp(App)
 installErrorReporting(app, router)
 const pinia = createPinia()
 app.use(pinia).use(router)
-// Saved (pinned) items are restored before the first render, so the pages that
-// show them offline have them at once. A small IndexedDB read; never rejects.
-void useItemStore(pinia).hydrate().finally(() => app.mount('#app'))
+installQueryCache(app)
+// Saved items and the persisted query cache are restored before the first
+// render, so the pages that show them offline have them at once. Small
+// IndexedDB reads; neither rejects.
+void Promise.all([useItemStore(pinia).hydrate(), queryCacheReady()]).finally(() => app.mount('#app'))

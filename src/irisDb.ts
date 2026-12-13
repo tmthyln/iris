@@ -2,17 +2,20 @@
  * The app's IndexedDB database, `iris-data` (docs/client-data-layer.md):
  *
  * - `outbox`: changes waiting for the API (src/outbox.ts)
- * - `items`, `content`: the item store's previews and full content (to come)
+ * - `items`, `content`: the item store's previews and full content (src/stores/items.ts)
+ * - `cache`: the persisted Pinia Colada query cache (src/queryCache.ts), as
+ *   string values under out-of-line keys
  *
  * Audio downloads keep their own database (`iris-downloads`).
  */
 
 const DB_NAME = 'iris-data'
-const DB_VERSION = 1
+const DB_VERSION = 2
 
 export const OUTBOX = 'outbox'
 export const ITEMS = 'items'
 export const CONTENT = 'content'
+export const CACHE = 'cache'
 
 let opened: {factory: IDBFactory, db: Promise<IDBDatabase>} | null = null
 
@@ -30,6 +33,8 @@ export function irisDb(): Promise<IDBDatabase> {
             if (!db.objectStoreNames.contains(OUTBOX)) db.createObjectStore(OUTBOX, {keyPath: 'id'})
             if (!db.objectStoreNames.contains(ITEMS)) db.createObjectStore(ITEMS, {keyPath: 'guid'})
             if (!db.objectStoreNames.contains(CONTENT)) db.createObjectStore(CONTENT, {keyPath: 'guid'})
+            // v2
+            if (!db.objectStoreNames.contains(CACHE)) db.createObjectStore(CACHE)
         }
         request.onsuccess = () => {
             const db = request.result

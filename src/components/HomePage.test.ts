@@ -27,17 +27,13 @@ describe('subscribed feeds strip', () => {
     })
 
     it('prompts to subscribe when a load found no feeds', async () => {
-        const {wrapper} = await mountHome()
-        useFeedStore().feedsLoadState = 'loaded'
-        await wrapper.vm.$nextTick()
+        const {wrapper} = await mountHome()   // the API answers no feeds
         expect(wrapper.text()).toContain("You aren't subscribed to any feeds!")
     })
 
     it('offers a retry instead of claiming "no feeds" when the load failed', async () => {
+        stubClient('getFeeds', err(null, 'Network unavailable'))
         const {wrapper} = await mountHome()
-        const feedStore = useFeedStore()
-        feedStore.feedsLoadState = 'error'
-        await wrapper.vm.$nextTick()
         expect(wrapper.text()).toContain("Couldn't load your feeds.")
         expect(wrapper.text()).not.toContain("You aren't subscribed")
 
@@ -111,6 +107,7 @@ describe('feed adder', () => {
         stubClient('addFeed', ok(undefined, 201))
         stubClient('getFeeds', ok([]))
         const {wrapper} = await mountHome()
+        vi.mocked(client.getFeeds).mockClear()   // the feed list's first load
         await wrapper.findAll('button').find(b => b.text() === 'Add Feed')!.trigger('click')
 
         const opml = `<?xml version="1.0"?><opml version="2.0"><body>

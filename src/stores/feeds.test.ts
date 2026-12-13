@@ -1,44 +1,49 @@
+import {resetCacheReady} from '@pinia/colada-plugin-cache-persister'
 import {createPinia, setActivePinia} from 'pinia'
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
+import {createApp} from 'vue'
 import client from '../client.ts'
-import {err, makeFeed, ok, stubClient, stubClientPending} from '../testing/helpers.ts'
+import {installQueryCache, queryCacheReady} from '../queryCache.ts'
+import {createTestPinia, err, flushPromises, makeFeed, ok, stubClient, stubClientPending} from '../testing/helpers.ts'
 import {useFeedStore} from './feeds.ts'
 
 beforeEach(() => {
-    setActivePinia(createPinia())
+    createTestPinia()
     localStorage.clear()
 })
 afterEach(() => vi.restoreAllMocks())
 
 describe('loadFeeds', () => {
-    it('loads feeds and flushes queued callbacks', async () => {
+    it('loads feeds and runs callbacks waiting for them', async () => {
         const feeds = [makeFeed(), makeFeed()]
-        stubClient('getFeeds', ok(feeds))
+        const {resolve} = stubClientPending('getFeeds')
         const store = useFeedStore()
 
         const callback = vi.fn()
-        const loading = store.loadFeeds()
-        void store.afterFeedsLoaded(callback)   // queued while loading
+        const waiting = store.afterFeedsLoaded(callback)
         expect(store.feedsLoadState).toBe('loading')
         expect(callback).not.toHaveBeenCalled()
 
-        await loading
+        resolve(ok(feeds))
+        await waiting
         expect(store.feedsLoadState).toBe('loaded')
         expect(store.feeds).toEqual(feeds)
         expect(callback).toHaveBeenCalledOnce()
     })
 
     it('records a failure as the error state, keeping existing feeds', async () => {
-        stubClient('getFeeds', err(500, 'boom'))
-        const store = useFeedStore()
         const existing = makeFeed()
-        store.feeds = [existing]
+        stubClient('getFeeds', ok([existing]))
+        const store = useFeedStore()
         await store.loadFeeds()
+
+        stubClient('getFeeds', err(500, 'boom'))
+        await store.reloadFeeds()
         expect(store.feedsLoadState).toBe('error')
         expect(store.feeds).toEqual([existing])   // stale data stays visible
     })
 
-    it('does not start a second request while one is in flight', async () => {
+    it('shares a request already in flight', async () => {
         const {spy, resolve} = stubClientPending('getFeeds')
         const store = useFeedStore()
         const first = store.loadFeeds()
@@ -47,94 +52,88 @@ describe('loadFeeds', () => {
         await Promise.all([first, second])
         expect(spy).toHaveBeenCalledOnce()
     })
-})
 
-describe('the saved feed list', () => {
-    it('is saved on a successful load and shown when a later load fails', async () => {
-        const feeds = [makeFeed(), makeFeed()]
-        stubClient('getFeeds', ok(feeds))
-        await useFeedStore().loadFeeds()
-
-        // The next page load, offline.
-        setActivePinia(createPinia())
-        stubClient('getFeeds', err(null, 'Network unavailable'))
+    it('leaves a fresh list alone, but reloadFeeds fetches it again', async () => {
         const store = useFeedStore()
         await store.loadFeeds()
-        expect(store.feedsLoadState).toBe('error')
-        expect(store.feeds).toEqual(feeds)
-    })
-
-    it('is shown while the request is out, then replaced by the response', async () => {
-        const saved = [makeFeed()]
-        localStorage.setItem('iris-feeds', JSON.stringify(saved))
-        const fresh = [makeFeed(), makeFeed()]
-        stubClient('getFeeds', ok(fresh))
-        const store = useFeedStore()
-
-        const loading = store.loadFeeds()
-        expect(store.feeds).toEqual(saved)
-        await loading
-        expect(store.feeds).toEqual(fresh)
-    })
-})
-
-describe('an offline copy from the service worker', () => {
-    it('is shown but neither saved nor counted as fresh', async () => {
-        const saved = [makeFeed()]
-        localStorage.setItem('iris-feeds', JSON.stringify(saved))
-        const store = useFeedStore()
-        stubClient('getFeeds', {ok: true, status: 200, data: [makeFeed()], fromCache: true})
         await store.loadFeeds()
-        expect(store.feedsLoadState).toBe('loaded')
-        expect(store.feedsFromCache).toBe(true)
-        expect(JSON.parse(localStorage.getItem('iris-feeds') ?? '[]')).toEqual(saved)
-
-        const live = stubClient('getFeeds', ok([])).mockClear()
-        await store.refreshIfStale(60_000)
-        expect(live).toHaveBeenCalledOnce()
-        expect(store.feedsFromCache).toBe(false)
-    })
-})
-
-describe('refreshIfStale', () => {
-    it('leaves freshly loaded feeds alone', async () => {
-        stubClient('getFeeds', ok([makeFeed()]))
-        const store = useFeedStore()
-        await store.loadFeeds()
-
-        await store.refreshIfStale(60_000)
         expect(vi.mocked(client.getFeeds)).toHaveBeenCalledOnce()
-    })
 
-    it('reloads once the data is older than the threshold', async () => {
-        stubClient('getFeeds', ok([makeFeed()]))
-        const store = useFeedStore()
-        await store.loadFeeds()
-
-        await store.refreshIfStale(0)   // everything is stale at age 0
+        await store.reloadFeeds()
         expect(vi.mocked(client.getFeeds)).toHaveBeenCalledTimes(2)
     })
 
-    it('retries after a failed load regardless of age', async () => {
+    it('retries after a failed load', async () => {
         stubClient('getFeeds', err())
         const store = useFeedStore()
         await store.loadFeeds()
         expect(store.feedsLoadState).toBe('error')
 
         stubClient('getFeeds', ok([makeFeed()]))
-        await store.refreshIfStale(60_000)
+        await store.loadFeeds()
         expect(store.feedsLoadState).toBe('loaded')
         expect(store.feeds).toHaveLength(1)
     })
+})
 
-    it('does nothing while a load is already in flight', async () => {
-        const {spy, resolve} = stubClientPending('getFeeds')
+describe('the saved feed list', () => {
+    /** One page load: a fresh app with the persisted query cache, restored. */
+    async function pageLoad() {
+        resetCacheReady()
+        const pinia = createPinia()
+        const app = createApp({}).use(pinia)
+        installQueryCache(app, {debounce: 0})
+        setActivePinia(pinia)
+        await queryCacheReady()
+    }
+
+    it('is restored on the next page load and kept when its load fails', async () => {
+        const feeds = [makeFeed(), makeFeed()]
+        await pageLoad()
+        stubClient('getFeeds', ok(feeds))
+        await useFeedStore().loadFeeds()
+        await vi.waitFor(async () => {
+            await flushPromises()
+            await pageLoad()
+            expect(useFeedStore().feeds).toEqual(feeds)
+        })
+
+        // That load, offline: the restored list stays, now stale.
+        stubClient('getFeeds', err(null, 'Network unavailable'))
         const store = useFeedStore()
-        const loading = store.loadFeeds()
-        await store.refreshIfStale(0)
-        resolve(ok([]))
-        await loading
-        expect(spy).toHaveBeenCalledOnce()
+        await store.reloadFeeds()
+        expect(store.feedsLoadState).toBe('error')
+        expect(store.feeds).toEqual(feeds)
+    })
+
+    it('starts from the copy an earlier version saved, then replaces it', async () => {
+        const saved = [makeFeed()]
+        localStorage.setItem('iris-feeds', JSON.stringify(saved))
+        const fresh = [makeFeed(), makeFeed()]
+        const {resolve} = stubClientPending('getFeeds')
+        const store = useFeedStore()
+
+        expect(store.feeds).toEqual(saved)
+        expect(localStorage.getItem('iris-feeds')).toBeNull()
+        resolve(ok(fresh))
+        await flushPromises()
+        expect(store.feeds).toEqual(fresh)
+    })
+})
+
+describe('an offline copy from the service worker', () => {
+    it('is shown but counted as stale, so the next load fetches again', async () => {
+        stubClient('getFeeds', {ok: true, status: 200, data: [makeFeed()], fromCache: true})
+        const store = useFeedStore()
+        await store.loadFeeds()
+        await flushPromises()
+        expect(store.feedsLoadState).toBe('loaded')
+        expect(store.feedsFromCache).toBe(true)
+
+        const live = stubClient('getFeeds', ok([])).mockClear()
+        await store.loadFeeds()
+        expect(live).toHaveBeenCalledOnce()
+        expect(store.feedsFromCache).toBe(false)
     })
 })
 

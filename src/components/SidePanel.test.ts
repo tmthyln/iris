@@ -3,7 +3,7 @@ import client from '../client.ts'
 import {useFeedItemStore} from '../stores/feeditems.ts'
 import {useFeedStore} from '../stores/feeds.ts'
 import {useDownloadStore} from '../stores/downloads.ts'
-import {flushPromises, err, makeFeed, makeFullItem, makeItem, ok, okPage, stubClient, mountApp, okPatch} from '../testing/helpers.ts'
+import {flushPromises, err, makeFeed, makeFullItem, makeItem, ok, okPage, stubClient, stubClientPending, mountApp, okPatch} from '../testing/helpers.ts'
 import SidePanel from './SidePanel.vue'
 
 beforeEach(() => localStorage.clear())
@@ -18,29 +18,27 @@ async function mountPanel({bookmarked = okPage([]) as Awaited<ReturnType<typeof 
 
 describe('feed list', () => {
     it('shows a loading message while feeds load', async () => {
+        stubClientPending('getFeeds')
         const {wrapper} = await mountPanel()
-        useFeedStore().feedsLoadState = 'loading'
-        await wrapper.vm.$nextTick()
         expect(wrapper.text()).toContain('Loading feeds...')
     })
 
     it('prompts to add a feed when a load found none', async () => {
-        const {wrapper} = await mountPanel()
-        useFeedStore().feedsLoadState = 'loaded'
-        await wrapper.vm.$nextTick()
+        const {wrapper} = await mountPanel()   // the API answers no feeds
+        expect(useFeedStore().feedsLoadState).toBe('loaded')
         expect(wrapper.text()).toContain('No feeds! Add a feed to get started.')
     })
 
     it('does not claim "no feeds" before any load has finished', async () => {
-        const {wrapper} = await mountPanel()   // feedsLoadState stays 'unloaded'
+        stubClientPending('getFeeds')
+        const {wrapper} = await mountPanel()
         expect(wrapper.text()).not.toContain('No feeds!')
     })
 
     it('offers a retry when the feed list failed to load', async () => {
+        stubClient('getFeeds', err(null, 'Network unavailable'))
         const {wrapper} = await mountPanel()
         const feedStore = useFeedStore()
-        feedStore.feedsLoadState = 'error'
-        await wrapper.vm.$nextTick()
         expect(wrapper.text()).toContain("Couldn't load your feeds.")
 
         stubClient('getFeeds', ok([makeFeed({categories: ['Tech']})]))

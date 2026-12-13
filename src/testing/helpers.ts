@@ -1,3 +1,4 @@
+/* eslint-disable vue/one-component-per-file -- the router's stub routes, and a throwaway app for createTestPinia */
 import {flushPromises as flushOnce} from '@vue/test-utils'
 /**
  * Shared helpers for the frontend's tests (the `node` vitest project, jsdom).
@@ -10,9 +11,11 @@ import {flushPromises as flushOnce} from '@vue/test-utils'
 import {mount, type ComponentMountingOptions} from '@vue/test-utils'
 import {createPinia, setActivePinia, type Pinia} from 'pinia'
 import {vi, type MockInstance} from 'vitest'
-import {defineComponent, h, type Component} from 'vue'
+import {createApp, defineComponent, h, type Component} from 'vue'
 import {createMemoryHistory, createRouter, type Router} from 'vue-router'
+import {PiniaColada} from '@pinia/colada'
 import client from '../client.ts'
+import {queryDefaults} from '../queryCache.ts'
 import type {
     ApiResult, Feed, FeedItem, FeedItemPreview, Notification, Transcript, TranscriptFull,
 } from '../types.ts'
@@ -246,11 +249,33 @@ export function testRouter(): Router {
  * Mount a component with a fresh Pinia (activated, so stores can be used and
  * seeded before or after) and a memory router, starting at `route`.
  */
+/**
+ * Creating the feed store starts the feed list's query, which calls the API:
+ * in an app built by these helpers it answers "no feeds", unless the test
+ * stubbed getFeeds already.
+ */
+function stubFeedListByDefault() {
+    if (!vi.isMockFunction(client.getFeeds)) stubClient('getFeeds', ok([]))
+}
+
+/**
+ * A Pinia installed in an app with Pinia Colada (no persistence), and made
+ * active: stores that hold queries (the feed store) need the app's context.
+ */
+export function createTestPinia(): Pinia {
+    stubFeedListByDefault()
+    const pinia = createPinia()
+    createApp({}).use(pinia).use(PiniaColada, {queryOptions: queryDefaults})
+    setActivePinia(pinia)
+    return pinia
+}
+
 export async function mountApp<C extends Component>(
     component: C,
     options: ComponentMountingOptions<C> = {},
     {route = '/', pinia}: {route?: string, pinia?: Pinia} = {},
 ) {
+    stubFeedListByDefault()
     const router = testRouter()
     await router.push(route)
     await router.isReady()
@@ -262,7 +287,7 @@ export async function mountApp<C extends Component>(
         ...options,
         global: {
             ...options.global,
-            plugins: [activePinia, router, ...(options.global?.plugins ?? [])],
+            plugins: [activePinia, router, [PiniaColada, {queryOptions: queryDefaults}], ...(options.global?.plugins ?? [])],
         },
     })
     return {wrapper, router, pinia: activePinia}

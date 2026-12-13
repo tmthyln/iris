@@ -43,7 +43,8 @@ export function useResumeRefresh() {
 
     function refresh() {
         syncPending()
-        void feedStore.refreshIfStale(STALE_MS)
+        // The feed list refetches itself on focus and reconnect (a Colada query).
+        void feedStore.loadFeeds()
         void feedItemStore.refreshRecentIfStale(STALE_MS)
         if (feedItemStore.bookmarkedLoadState === 'error' || feedItemStore.bookmarkedFromCache) void feedItemStore.loadBookmarkedItems()
     }
