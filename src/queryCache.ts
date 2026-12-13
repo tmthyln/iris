@@ -28,7 +28,7 @@ const DAY = 24 * 60 * 60_000
 export const SAVED_GC_TIME = 7 * DAY
 
 /** First key segments of the queries kept across page loads. */
-const PERSISTED_KEYS = new Set(['feeds', 'stream', 'bookmarks', 'feed'])
+const PERSISTED_KEYS = new Set(['feeds', 'streams', 'stream', 'bookmarks', 'feed'])
 
 /** Reads and writes fail soft: the app works without a persisted cache, only not offline. */
 const storage = {

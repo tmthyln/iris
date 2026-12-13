@@ -482,7 +482,7 @@ Each step ships on its own and leaves the app working.
 7. **(Done)** **Remove the service worker API cache** and `fromCache` (the home page's notice now follows a list's failed load while it shows saved items).
 8. **(Done)** **Built-in streams**: the filter spec and validator, the `stream`
    parameter, and UI to pick one.
-9. **User-defined streams**: the `stream` table, `GET/POST/PATCH/DELETE
+9. **(Done)** **User-defined streams**: the `stream` table, `GET/POST/PATCH/DELETE
    /api/stream`, and an editor.
 10. **Cross-tab item sync** (§8) and **delta sync** (`updated_since`).
 11. **Suggested streams**: the action log, the analysis job, and the proposal

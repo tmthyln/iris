@@ -3,6 +3,8 @@ import client from '../client.ts'
 import {useFeedStore} from '../stores/feeds.ts'
 import {flushPromises, err, makeFeed, makeFullItem, ok, okPage, stubClient, mountApp} from '../testing/helpers.ts'
 import HomePage from './HomePage.vue'
+import {BUILTIN_DEFINITIONS} from '../composables/useStreams.ts'
+import type {StreamDefinition} from '../types.ts'
 import {useQueryCache} from '@pinia/colada'
 
 afterEach(() => vi.restoreAllMocks())
@@ -90,6 +92,89 @@ describe('streams', () => {
     })
 })
 
+describe('streams of the user\'s', () => {
+    const userStream = (overrides: Partial<StreamDefinition> = {}): StreamDefinition => ({
+        id: 'u-1', title: 'Short reads', filter: {v: 1, feedType: 'blog', status: ['unread']}, sort: 'date-desc',
+        origin: 'user', updated_at: '2026-12-13T00:00:00.000Z', ...overrides,
+    })
+
+    it('creates one from the editor and shows it', async () => {
+        stubClient('getFeeds', ok([makeFeed({categories: ['Tech', 'News']})]))
+        const {wrapper} = await mountHome([])
+        const created = userStream({filter: {v: 1, status: ['inProgress'], queued: true, feedType: 'podcast', categories: ['news']}, sort: 'date-asc'})
+        const create = stubClient('createStream', {ok: true, status: 201, data: created})
+
+        await wrapper.find('.tabs a[title="New stream"]').trigger('click')
+        const editor = wrapper.findComponent({name: 'StreamEditor'})
+        await editor.find('#stream-title').setValue('  Short reads ')
+        await editor.find('input[value="inProgress"]').setValue(true)
+        await editor.find('input[value="queued"]').setValue(true)
+        await editor.find('input[value="podcast"]').setValue(true)
+        await editor.findAll('.tag').find(t => t.text() === 'news')!.trigger('click')
+        await editor.find('input[value="date-asc"]').setValue(true)
+        await editor.findAll('button').find(b => b.text() === 'Save')!.trigger('click')
+        await flushPromises()
+
+        expect(create).toHaveBeenCalledExactlyOnceWith({
+            title: 'Short reads',
+            filter: {v: 1, status: ['inProgress'], queued: true, feedType: 'podcast', categories: ['news']},
+            sort: 'date-asc',
+        })
+        expect(wrapper.find('.tabs li.is-active').text()).toContain('Short reads')
+        expect(vi.mocked(client.getFeedItems)).toHaveBeenLastCalledWith({stream: 'u-1', limit: 20})
+        localStorage.removeItem('iris-home-stream')
+    })
+
+    it('starts the list afresh after the stream is edited', async () => {
+        stubClient('getStreams', ok([...BUILTIN_DEFINITIONS, userStream()]))
+        localStorage.setItem('iris-home-stream', 'u-1')
+        const {wrapper} = await mountHome([])
+        expect(vi.mocked(client.getFeedItems)).toHaveBeenLastCalledWith({stream: 'u-1', limit: 20})
+        const before = vi.mocked(client.getFeedItems).mock.calls.length
+
+        const update = stubClient('updateStream', ok(userStream({title: 'Longer reads', updated_at: '2026-12-14T00:00:00.000Z'})))
+        await wrapper.find('.tabs [title="Edit this stream"]').trigger('click')
+        const editor = wrapper.findComponent({name: 'StreamEditor'})
+        expect((editor.find('#stream-title').element as HTMLInputElement).value).toBe('Short reads')
+        await editor.find('#stream-title').setValue('Longer reads')
+        await editor.findAll('button').find(b => b.text() === 'Save')!.trigger('click')
+        await flushPromises()
+
+        expect(update).toHaveBeenCalledWith('u-1', expect.objectContaining({title: 'Longer reads'}))
+        expect(wrapper.find('.tabs li.is-active').text()).toContain('Longer reads')
+        expect(vi.mocked(client.getFeedItems).mock.calls.length).toBe(before + 1)   // a new version: a new list
+        localStorage.removeItem('iris-home-stream')
+    })
+
+    it('goes back to Unread when the stream shown is deleted', async () => {
+        stubClient('getStreams', ok([...BUILTIN_DEFINITIONS, userStream()]))
+        localStorage.setItem('iris-home-stream', 'u-1')
+        const {wrapper} = await mountHome([])
+        stubClient('deleteStream', ok(undefined))
+
+        await wrapper.find('.tabs [title="Edit this stream"]').trigger('click')
+        await wrapper.findComponent({name: 'StreamEditor'}).findAll('button').find(b => b.text() === 'Delete')!.trigger('click')
+        await flushPromises()
+        expect(wrapper.find('.tabs').text()).not.toContain('Short reads')
+        expect(wrapper.find('.tabs li.is-active').text()).toContain('Unread')
+        localStorage.removeItem('iris-home-stream')
+    })
+
+    it('says why a stream could not be saved', async () => {
+        const {wrapper} = await mountHome([])
+        stubClient('createStream', err(null, 'Network unavailable'))
+        await wrapper.find('.tabs a[title="New stream"]').trigger('click')
+        const editor = wrapper.findComponent({name: 'StreamEditor'})
+        await editor.findAll('button').find(b => b.text() === 'Save')!.trigger('click')
+        expect(editor.text()).toContain('Give the stream a name.')
+
+        await editor.find('#stream-title').setValue('Offline')
+        await editor.findAll('button').find(b => b.text() === 'Save')!.trigger('click')
+        await flushPromises()
+        expect(editor.text()).toContain("Couldn't reach the server")
+    })
+})
+
 describe('a list that could not be refreshed', () => {
     it('keeps the saved items and says they may be out of date', async () => {
         const item = makeFullItem({title: 'Saved Item'})
@@ -111,14 +196,14 @@ describe('feed adder', () => {
         const {wrapper} = await mountHome()
 
         await wrapper.findAll('button').find(b => b.text() === 'Add Feed')!.trigger('click')
-        expect(wrapper.find('.modal').classes()).toContain('is-active')
+        expect(wrapper.find('.modal.feed-adder').classes()).toContain('is-active')
 
         await wrapper.find('input[type=url]').setValue('example.com/feed.xml')
         await wrapper.find('input[type=url]').trigger('keyup.enter')
         await flushPromises()
 
         expect(vi.mocked(client.addFeed)).toHaveBeenCalledExactlyOnceWith('https://example.com/feed.xml')
-        expect(wrapper.find('.modal').classes()).not.toContain('is-active')
+        expect(wrapper.find('.modal.feed-adder').classes()).not.toContain('is-active')
     })
 
     it('closes without a request when the URL is empty', async () => {
@@ -130,7 +215,7 @@ describe('feed adder', () => {
         await flushPromises()
 
         expect(vi.mocked(client.addFeed)).not.toHaveBeenCalled()
-        expect(wrapper.find('.modal').classes()).not.toContain('is-active')
+        expect(wrapper.find('.modal.feed-adder').classes()).not.toContain('is-active')
     })
 
     it('imports every outline of an OPML file, then reloads the feed list', async () => {
@@ -156,6 +241,6 @@ describe('feed adder', () => {
         })
         await flushPromises()
         expect(vi.mocked(client.getFeeds)).toHaveBeenCalledOnce()
-        expect(wrapper.find('.modal').classes()).not.toContain('is-active')
+        expect(wrapper.find('.modal.feed-adder').classes()).not.toContain('is-active')
     })
 })

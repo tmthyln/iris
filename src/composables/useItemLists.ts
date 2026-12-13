@@ -14,7 +14,8 @@ import {useInfiniteQuery, useQueryCache, type EntryKey, type UseInfiniteQueryDat
 import {computed} from 'vue'
 import client, {type ItemPage} from '../client.ts'
 import {SAVED_GC_TIME} from '../queryCache.ts'
-import {BUILTIN_STREAMS, BUILTIN_STREAMS_VERSION, builtinStream, matchesFilter} from '../lib/streams.ts'
+import {BUILTIN_STREAMS_VERSION, matchesFilter} from '../lib/streams.ts'
+import {BUILTIN_DEFINITIONS, useStreams} from './useStreams.ts'
 import {adopt, listFilters, useFeedItemStore} from '../stores/feeditems.ts'
 import {useFeedStore} from '../stores/feeds.ts'
 import {useQueueStore} from '../stores/queue.ts'
@@ -30,8 +31,12 @@ export interface ListPage {
 
 export type ListData = UseInfiniteQueryData<ListPage, string | null>
 
-/** A stream's list key: its version is part of it, so a changed definition starts afresh. */
-export const streamKey = (id: string) => ['stream', id, BUILTIN_STREAMS_VERSION]
+/**
+ * A stream's list key. Its version is part of it, so a changed definition
+ * starts afresh rather than mixing pages from two filters: a built-in's is
+ * BUILTIN_STREAMS_VERSION, a user's stream its `updated_at`.
+ */
+export const streamKey = (id: string, updatedAt: string | null = null) => ['stream', id, updatedAt ?? BUILTIN_STREAMS_VERSION]
 export const UNREAD_KEY = streamKey('unread')
 export const BOOKMARKS_KEY = ['bookmarks']
 /** First segment of a feed page's key: `['feed', feedGuid, 'items', {includeFinished, sort}]`. */
@@ -113,9 +118,11 @@ function useItemList(options: ListOptions) {
 export function useStreamList(streamId: () => string) {
     const feedStore = useFeedStore()
     const queueStore = useQueueStore()
-    const stream = () => builtinStream(streamId()) ?? BUILTIN_STREAMS[0]
+    const {find} = useStreams()
+    // A stream not known (yet, or deleted) shows the default one.
+    const stream = () => find(streamId()) ?? BUILTIN_DEFINITIONS[0]
     return useItemList({
-        key: () => streamKey(stream().id),
+        key: () => streamKey(stream().id, stream().updated_at),
         fetchPage: cursor => client.getFeedItems({stream: stream().id, ...page(cursor)}),
         matches: item => matchesFilter(item, stream().filter, {
             feed: feedStore.getFeedById(item.source_feed),

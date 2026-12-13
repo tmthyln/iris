@@ -16,6 +16,7 @@ import {createMemoryHistory, createRouter, type Router} from 'vue-router'
 import {PiniaColada} from '@pinia/colada'
 import client from '../client.ts'
 import {queryDefaults} from '../queryCache.ts'
+import {BUILTIN_DEFINITIONS} from '../composables/useStreams.ts'
 import type {
     ApiResult, Feed, FeedItem, FeedItemPreview, Notification, Transcript, TranscriptFull,
 } from '../types.ts'
@@ -251,11 +252,13 @@ export function testRouter(): Router {
  */
 /**
  * Creating the feed store starts the feed list's query, which calls the API:
- * in an app built by these helpers it answers "no feeds", unless the test
- * stubbed getFeeds already.
+ * in an app built by these helpers it answers "no feeds" (and the streams
+ * list the built-in streams), unless the test stubbed it already.
  */
 function stubFeedListByDefault() {
     if (!vi.isMockFunction(client.getFeeds)) stubClient('getFeeds', ok([]))
+    // Likewise the streams list (the home page's tabs): the built-in ones.
+    if (!vi.isMockFunction(client.getStreams)) stubClient('getStreams', ok(BUILTIN_DEFINITIONS))
 }
 
 /**

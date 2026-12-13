@@ -28,6 +28,14 @@ import {
     getFeedItems,
     getFeedItemsForFeed,
     getStreamItems,
+    getStream,
+    builtinClientStreams,
+    listUserStreams,
+    createUserStream,
+    updateUserStream,
+    deleteUserStream,
+    MAX_USER_STREAMS,
+    type StreamPatch,
     createFeedFile,
     listTranscriptsForItem,
     updateTranscriptStatus,
@@ -51,7 +59,7 @@ import {getQueue} from "./queue";
 import {failIfOrphaned, servePinnedAudio, TRANSCRIPT_DEFAULT_MODEL, transcriptInstanceId, type TranscribeParams} from "./transcription";
 import {dispatchTasks} from "./tasks";
 import {decodeCursor} from './utils/cursor'
-import {builtinStream} from '../lib/streams'
+import {builtinStream, parseItemFilter, type StreamSort} from '../lib/streams'
 import {log, sanitizeId, traced, withLogContext} from "./utils/log";
 
 type Bindings = {Bindings: Env}
@@ -325,7 +333,6 @@ const feedItemRoutes = new Hono<Bindings>()
         const page = pageQuery(value)
         if (!page) return apiError(c, 400, 'Invalid cursor')
         const stream = queryValue(value.stream)
-        if (stream !== undefined && !builtinStream(stream)) return apiError(c, 400, `Unknown stream: ${stream}`)
         const bookmarked = queryBool(value.bookmarked)
         if (stream !== undefined && bookmarked) return apiError(c, 400, 'bookmarked and stream cannot be combined')
         const query: PageQuery & {bookmarked?: boolean, stream?: string} = {...page, bookmarked, stream}
@@ -334,7 +341,8 @@ const feedItemRoutes = new Hono<Bindings>()
         const query = c.req.valid('query')
         // A stream (src/lib/streams.ts); without one, the unfinished items
         // (as before streams; old clients ask for that) or the bookmarks.
-        const stream = query.stream ? builtinStream(query.stream) : null
+        const stream = query.stream ? await getStream(c.env.DB, query.stream) : null
+        if (query.stream && !stream) return apiError(c, 400, `Unknown stream: ${query.stream}`)
         let page
         if (stream) {
             const queued = stream.filter.queued === undefined ? [] : await getQueue(c.env).getItems()
@@ -537,6 +545,82 @@ const feedItemRoutes = new Hono<Bindings>()
         const updatedAt = await updateFeedItem(c.env.DB, guid, c.req.valid('json'))
         if (updatedAt === null) return apiError(c, 404, `No feed item found with guid: ${guid}`)
         return c.json({updated_at: updatedAt}, 200)
+    })
+
+/******************************************************************************
+ * Stream endpoints: the built-in streams and the user's (src/lib/streams.ts)
+ *****************************************************************************/
+
+const MAX_STREAM_TITLE = 100
+
+function streamTitle(value: unknown): string | null {
+    if (typeof value !== 'string') return null
+    const title = value.trim()
+    return title.length > 0 && title.length <= MAX_STREAM_TITLE ? title : null
+}
+
+function streamSort(value: unknown): StreamSort | null {
+    return value === 'date-desc' || value === 'date-asc' ? value : null
+}
+
+const streamRoutes = new Hono<Bindings>()
+    .get('/stream', async (c) => {
+        return c.json({items: [...builtinClientStreams(), ...await listUserStreams(c.env.DB)]}, 200)
+    })
+    .post('/stream', validator('json', (value: unknown, c) => {
+        if (!isRecord(value)) return apiError(c, 400, 'Request body must be a JSON object')
+        const title = streamTitle(value.title)
+        if (title === null) return apiError(c, 422, `title must be 1 to ${MAX_STREAM_TITLE} characters`)
+        const filter = parseItemFilter(value.filter)
+        if (!filter.ok) return apiError(c, 422, filter.error)
+        const sort = value.sort === undefined ? 'date-desc' : streamSort(value.sort)
+        if (sort === null) return apiError(c, 422, 'sort must be date-desc or date-asc')
+        return {title, filter: filter.filter, sort}
+    }), async (c) => {
+        const stream = await createUserStream(c.env.DB, c.req.valid('json'))
+        if (!stream) return apiError(c, 409, `There can be at most ${MAX_USER_STREAMS} streams`)
+        return c.json(stream, 201)
+    })
+    .patch('/stream/:id', validator('json', (value: unknown, c) => {
+        if (!isRecord(value)) return apiError(c, 400, 'Request body must be a JSON object')
+        const patch: StreamPatch = {}
+        for (const key of Object.keys(value)) {
+            if (!['title', 'filter', 'sort', 'position'].includes(key)) return apiError(c, 422, `Cannot update the stream field: ${key}`)
+        }
+        if ('title' in value) {
+            const title = streamTitle(value.title)
+            if (title === null) return apiError(c, 422, `title must be 1 to ${MAX_STREAM_TITLE} characters`)
+            patch.title = title
+        }
+        if ('filter' in value) {
+            const filter = parseItemFilter(value.filter)
+            if (!filter.ok) return apiError(c, 422, filter.error)
+            patch.filter = filter.filter
+        }
+        if ('sort' in value) {
+            const sort = streamSort(value.sort)
+            if (sort === null) return apiError(c, 422, 'sort must be date-desc or date-asc')
+            patch.sort = sort
+        }
+        if ('position' in value) {
+            if (typeof value.position !== 'number' || !Number.isInteger(value.position) || value.position < 0) {
+                return apiError(c, 422, 'position must be a whole number, 0 or more')
+            }
+            patch.position = value.position
+        }
+        return patch
+    }), async (c) => {
+        const id = c.req.param('id')
+        if (builtinStream(id)) return apiError(c, 400, 'Built-in streams cannot be changed')
+        const stream = await updateUserStream(c.env.DB, id, c.req.valid('json'))
+        return stream ? c.json(stream, 200) : apiError(c, 404, `No stream found with id: ${id}`)
+    })
+    .delete('/stream/:id', async (c) => {
+        const id = c.req.param('id')
+        if (builtinStream(id)) return apiError(c, 400, 'Built-in streams cannot be deleted')
+        return await deleteUserStream(c.env.DB, id)
+            ? c.body(null, 204)
+            : apiError(c, 404, `No stream found with id: ${id}`)
     })
 
 /******************************************************************************
@@ -933,6 +1017,7 @@ export const app = new Hono<Bindings>()
     .route('/', searchRoutes)
     .route('/', feedRoutes)
     .route('/', feedItemRoutes)
+    .route('/', streamRoutes)
     .route('/', queueRoutes)
     .route('/', commandRoutes)
     .route('/', notificationRoutes)

@@ -3,7 +3,7 @@ import type {ClientRequestOptions, ClientResponse} from 'hono/client'
 import type {SuccessStatusCode} from 'hono/utils/http-status'
 import type {AppType} from './services/endpoints'
 import {REAUTH_PARAM, sessionExpired} from './session.ts'
-import type {ApiResult, ClientLogEvent, FeedItemUpdate, FeedUpdate} from './types.ts'
+import type {ApiResult, ClientLogEvent, FeedItemUpdate, FeedUpdate, StreamInput, StreamPatch} from './types.ts'
 
 const TIMEOUT_MS = 10000
 
@@ -242,6 +242,18 @@ const client = {
     },
     searchFeedItems(query: string, {limit, offset = 0}: PageOptions = {}) {
         return request(o => rpc.api.search.$get({query: {q: query, limit, offset}}, o))
+    },
+    async getStreams() {
+        return unwrapItems(await request(o => rpc.api.stream.$get(undefined, o)))
+    },
+    createStream(input: StreamInput) {
+        return request(o => rpc.api.stream.$post({json: input}, o))
+    },
+    updateStream(id: string, patch: StreamPatch) {
+        return request(o => rpc.api.stream[':id'].$patch({param: {id: param(id)}, json: patch}, o))
+    },
+    deleteStream(id: string) {
+        return request(o => rpc.api.stream[':id'].$delete({param: {id: param(id)}}, o), {parse: 'none'})
     },
     async getQueue() {
         return unwrapItems(await request(o => rpc.api.queue.$get(undefined, o)))

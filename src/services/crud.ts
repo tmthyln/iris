@@ -2,8 +2,9 @@ import type {D1Database} from "@cloudflare/workers-types";
 import {type RawFeed, type RawFeedFile, type RawFeedItem, type RawFeedSource, type RawTranscript, ServerFeed, ServerFeedFile, ServerFeedItem, ServerFeedSource, ServerNotification, ServerPushSubscription, ServerTranscript, type RawNotification, type RawPushSubscription, type NotificationType, type ClientNotification, type TranscriptStatus} from "./models";
 import {type ChannelData, type ChannelItemData, computeFeedItemContentHash, sha256Encode} from "./utils/files";
 import {type FetchSuccessFileResult} from "./types";
+import {log} from "./utils/log";
 import {type ItemCursor, keyset, type SortOrder, toPage} from "./utils/cursor";
-import type {ItemFilter, StreamSort} from "../lib/streams";
+import {BUILTIN_STREAMS, builtinStream, parseItemFilter, type ItemFilter, type StreamSort} from "../lib/streams";
 
 export async function getAdjacentFeedItems(db: D1Database, guid: string) {
     const current = await db
@@ -616,4 +617,133 @@ export async function touchPushSubscription(db: D1Database, endpoint: string) {
         .prepare('UPDATE push_subscription SET last_used_at = ? WHERE endpoint = ?')
         .bind(new Date().toISOString(), endpoint)
         .run()
+}
+
+/******************************************************************************
+ * Streams: the built-in ones (code) and the user's (the `stream` table)
+ *****************************************************************************/
+
+interface RawStream {
+    id: string
+    title: string
+    filter_json: string
+    sort: string
+    position: number
+    origin: string
+    created_at: string
+    updated_at: string
+}
+
+/** A stream as the API answers it: built-in or the user's, one shape. */
+export interface ClientStream {
+    id: string
+    title: string
+    filter: ItemFilter
+    sort: StreamSort
+    origin: 'builtin' | 'user'
+    /** The user's stream's version (its list's cache key has it); null for a built-in. */
+    updated_at: string | null
+}
+
+/** The most streams of their own a user can have: plenty, but bounded. */
+export const MAX_USER_STREAMS = 100
+
+export function builtinClientStreams(): ClientStream[] {
+    return BUILTIN_STREAMS.map(stream => ({...stream, filter: {...stream.filter}, origin: 'builtin', updated_at: null}))
+}
+
+/** A stored row as a stream, its filter parsed (and so upgraded); null if it no longer parses. */
+function toClientStream(row: RawStream): ClientStream | null {
+    let parsed: unknown
+    try {
+        parsed = JSON.parse(row.filter_json)
+    } catch {
+        parsed = null
+    }
+    const result = parseItemFilter(parsed)
+    if (!result.ok) {
+        log.warn('Stream: stored filter does not parse; skipped', {streamId: row.id, error: result.error})
+        return null
+    }
+    return {
+        id: row.id,
+        title: row.title,
+        filter: result.filter,
+        sort: row.sort === 'date-asc' ? 'date-asc' : 'date-desc',
+        origin: 'user',
+        updated_at: row.updated_at,
+    }
+}
+
+export async function listUserStreams(db: D1Database): Promise<ClientStream[]> {
+    const {results} = await db.prepare('SELECT * FROM stream ORDER BY position, created_at').all<RawStream>()
+    return results.flatMap(row => toClientStream(row) ?? [])
+}
+
+/** A stream by id: built-in, or the user's; null if there is none. */
+export async function getStream(db: D1Database, id: string): Promise<ClientStream | null> {
+    const builtin = builtinStream(id)
+    if (builtin) return {...builtin, filter: {...builtin.filter}, origin: 'builtin', updated_at: null}
+    const row = await db.prepare('SELECT * FROM stream WHERE id = ?').bind(id).first<RawStream>()
+    return row ? toClientStream(row) : null
+}
+
+export interface StreamInput {
+    title: string
+    filter: ItemFilter
+    sort: StreamSort
+}
+
+/** Create a stream of the user's, after the others. Null when there are MAX_USER_STREAMS already. */
+export async function createUserStream(db: D1Database, input: StreamInput): Promise<ClientStream | null> {
+    const counts = await db.prepare('SELECT COUNT(*) AS count, COALESCE(MAX(position), -1) AS last FROM stream').first<{count: number, last: number}>()
+    if ((counts?.count ?? 0) >= MAX_USER_STREAMS) return null
+    const now = new Date().toISOString()
+    const row: RawStream = {
+        // Apart from the built-ins' ids, whatever those become.
+        id: `u-${crypto.randomUUID()}`,
+        title: input.title,
+        filter_json: JSON.stringify(input.filter),
+        sort: input.sort,
+        position: (counts?.last ?? -1) + 1,
+        origin: 'user',
+        created_at: now,
+        updated_at: now,
+    }
+    await db.prepare('INSERT INTO stream (id, title, filter_json, sort, position, origin, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+        .bind(row.id, row.title, row.filter_json, row.sort, row.position, row.origin, row.created_at, row.updated_at)
+        .run()
+    return toClientStream(row)
+}
+
+export type StreamPatch = Partial<StreamInput> & {position?: number}
+
+/**
+ * Change a stream of the user's; its updated_at moves on, so its list starts
+ * afresh (a later time than before even within one millisecond). Null when
+ * there is no such stream.
+ */
+export async function updateUserStream(db: D1Database, id: string, patch: StreamPatch): Promise<ClientStream | null> {
+    const row = await db.prepare('SELECT * FROM stream WHERE id = ?').bind(id).first<RawStream>()
+    if (!row) return null
+    const previous = Date.parse(row.updated_at)
+    const updatedAt = new Date(Math.max(Date.now(), previous + 1)).toISOString()
+    const next: RawStream = {
+        ...row,
+        title: patch.title ?? row.title,
+        filter_json: patch.filter ? JSON.stringify(patch.filter) : row.filter_json,
+        sort: patch.sort ?? row.sort,
+        position: patch.position ?? row.position,
+        updated_at: updatedAt,
+    }
+    await db.prepare('UPDATE stream SET title = ?, filter_json = ?, sort = ?, position = ?, updated_at = ? WHERE id = ?')
+        .bind(next.title, next.filter_json, next.sort, next.position, next.updated_at, id)
+        .run()
+    return toClientStream(next)
+}
+
+/** Delete a stream of the user's; false when there was none. */
+export async function deleteUserStream(db: D1Database, id: string): Promise<boolean> {
+    const result = await db.prepare('DELETE FROM stream WHERE id = ?').bind(id).run()
+    return result.meta.changes > 0
 }

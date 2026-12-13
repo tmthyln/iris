@@ -34,6 +34,11 @@ export type FeedItem = Json<Rpc['api']['feeditem'][':guid']['$get']>
 export type FeedItemUpdate = InferRequestType<Rpc['api']['feeditem'][':guid']['$patch']>['json']
 export type AdjacentFeedItems = Json<Rpc['api']['feeditem'][':guid']['adjacent']['$get']>
 
+/** A stream as the API lists it: built-in or the user's (src/lib/streams.ts). */
+export type StreamDefinition = Json<Rpc['api']['stream']['$get']>['items'][number]
+export type StreamInput = InferRequestType<Rpc['api']['stream']['$post']>['json']
+export type StreamPatch = InferRequestType<Rpc['api']['stream'][':id']['$patch']>['json']
+
 export type NotificationsResponse = Json<Rpc['api']['notification']['$get']>
 export type Notification = NotificationsResponse['items'][number]
 export type NotificationType = Notification['type']

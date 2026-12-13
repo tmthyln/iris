@@ -24,7 +24,7 @@ import {type FeedProcessingTask} from '../types'
 
 const TABLES = [
     'notification', 'transcript', 'queue_item', 'feed_file', 'feed_source',
-    'feed_item', 'feed', 'push_subscription', 'text_search',
+    'feed_item', 'feed', 'push_subscription', 'text_search', 'stream',
 ]
 
 /**

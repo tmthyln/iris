@@ -5,14 +5,33 @@ import {useIntersectionObserver, useLocalStorage, useTitle} from "@vueuse/core";
 import ItemPreview from "./ItemPreview.vue";
 import {useFeedStore} from "../stores/feeds.ts";
 import {useStreamList} from "../composables/useItemLists.ts";
-import {BUILTIN_STREAMS, builtinStream} from "../lib/streams.ts";
+import {BUILTIN_DEFINITIONS, useStreams} from "../composables/useStreams.ts";
+import StreamEditor from "./StreamEditor.vue";
+import type {StreamDefinition} from "../types.ts";
 import client from "../client.ts";
 
 const feedStore = useFeedStore()
-// The stream shown: one of the built-in streams, remembered on this device.
+// The stream shown: a built-in one or the user's, remembered on this device.
+const streams = useStreams()
 const chosenStream = useLocalStorage('iris-home-stream', 'unread')
-const stream = computed(() => builtinStream(chosenStream.value) ?? BUILTIN_STREAMS[0])
+const stream = computed(() => streams.find(chosenStream.value) ?? BUILTIN_DEFINITIONS[0])
 const list = useStreamList(() => stream.value.id)
+
+// The stream editor: a new stream (null), or one of the user's.
+const editorOpen = ref(false)
+const editing = ref<StreamDefinition | null>(null)
+function openEditor(target: StreamDefinition | null) {
+    editing.value = target
+    editorOpen.value = true
+}
+function streamSaved(id: string) {
+    editorOpen.value = false
+    chosenStream.value = id
+}
+function streamDeleted() {
+    editorOpen.value = false
+    chosenStream.value = 'unread'
+}
 onMounted(() => void list.load())
 useTitle('Iris')
 
@@ -123,11 +142,32 @@ async function importOpml(event: Event) {
       </h2>
       <div class="tabs is-small mb-5">
         <ul>
-          <li v-for="option in BUILTIN_STREAMS" :key="option.id" :class="{'is-active': option.id === stream.id}">
-            <a href="#" @click.prevent="chosenStream = option.id">{{ option.title }}</a>
+          <li v-for="option in streams.streams.value" :key="option.id" :class="{'is-active': option.id === stream.id}">
+            <a href="#" @click.prevent="chosenStream = option.id">
+              {{ option.title }}
+              <span
+                v-if="option.origin === 'user' && option.id === stream.id"
+                class="material-symbols-outlined is-size-6 ml-1"
+                title="Edit this stream"
+                role="button"
+                @click.stop.prevent="openEditor(option)"
+              >edit</span>
+            </a>
+          </li>
+          <li>
+            <a href="#" title="New stream" @click.prevent="openEditor(null)">
+              <span class="material-symbols-outlined is-size-6">add</span>
+            </a>
           </li>
         </ul>
       </div>
+      <StreamEditor
+        :open="editorOpen"
+        :stream="editing"
+        @close="editorOpen = false"
+        @saved="streamSaved"
+        @deleted="streamDeleted"
+      />
       <p v-if="list.stale.value" class="notification is-warning is-light py-2 px-4 mb-5">
         Couldn't reach the server, so these are the items saved when Iris was last online. They may be out of date.
       </p>
@@ -162,7 +202,7 @@ async function importOpml(event: Event) {
       </div>
     </section>
 
-    <div class="modal" :class="{'is-active': showFeedAdder}">
+    <div class="modal feed-adder" :class="{'is-active': showFeedAdder}">
       <div class="modal-background" @click="closeFeedAdder" />
       <div class="modal-card">
         <header class="modal-card-head">
