@@ -14,7 +14,7 @@ import {
     type FeedItemFingerprint,
     unhashedColumns,
 } from "./crud";
-import {computeFeedItemContentHash, fetchRssFile, parseRssText, sha256Encode, type ChannelData} from "./utils/files";
+import {computeFeedItemContentHash, fetchRssFile, parseRssText, sha256Encode, type ChannelData, type ChannelItemData} from "./utils/files";
 import {fetchArchiveList, waybackSnapshotUrl} from "./utils/wayback";
 import {fanOutPushWithContext, loadPushFanOutContext, type PushFanOutContext, type PushNotificationPayload} from "./utils/push";
 import type {FetchArchiveSnapshotTask} from "./types";
@@ -140,11 +140,11 @@ export async function refreshFeed(feedGuid: string, env: Env, ctx?: ExecutionCon
         // Persist the items that are new or differ from the stored copy. Most
         // files repeat items unchanged, and writing those (with their search
         // rows) was nearly all of the refresh's database work.
-        await Promise.allSettled(classified.map(async ({item, content_hash}) => {
+        await persistItems(classified, async ({item, content_hash}) => {
             const entity = await createFeedItem(feed, item, content_hash)
             if (storedUnchanged(entity, fingerprints.get(item.guid))) return
-            return entity.persistTo(db)
-        }))
+            await entity.persistTo(db)
+        }, ({item}) => ({feedGuid, feedUrl: feedSource.feed_url, cachedFile: feedFile.cached_file, ...itemFields(item)}))
 
         await summarizeIngested(env, items, fingerprints)
 
@@ -427,10 +427,10 @@ export async function fetchArchiveSnapshot(task: FetchArchiveSnapshotTask, env: 
     // (and so does their search row, which an old snapshot's copy would
     // otherwise overwrite). ON CONFLICT still covers a concurrent insert.
     const added = parsed.items.filter(item => !known.has(item.guid))
-    await Promise.allSettled(added.map(async item => {
+    await persistItems(added, async item => {
         const entity = await createFeedItem(feed, item)
-        return entity.defer().persistTo(db)
-    }))
+        await entity.defer().persistTo(db)
+    }, item => ({feedGuid: task.feedGuid, feedUrl: task.snapshotUrl, cachedFile: filename, ...itemFields(item)}))
 
     await summarizeIngested(env, added, known)
 
@@ -440,12 +440,42 @@ export async function fetchArchiveSnapshot(task: FetchArchiveSnapshotTask, env: 
 }
 
 /**
+ * How many items are written at once. Writing a whole file's items
+ * concurrently (hundreds of statements) tripped D1's "too many resources
+ * consumed within a 10 second window" limit, and those writes were lost.
+ */
+const ITEM_WRITE_CONCURRENCY = 8
+
+/**
+ * Write `entries` a few at a time. A failed write doesn't stop the others; it
+ * is logged with `describe`'s fields (which feed, file and item), and the
+ * next refresh that sees the item writes it again (`storedUnchanged`).
+ */
+async function persistItems<T>(entries: readonly T[], write: (entry: T) => Promise<void>, describe: (entry: T) => Record<string, unknown>) {
+    for (let i = 0; i < entries.length; i += ITEM_WRITE_CONCURRENCY) {
+        const batch = entries.slice(i, i + ITEM_WRITE_CONCURRENCY)
+        const results = await Promise.allSettled(batch.map(write))
+        results.forEach((result, j) => {
+            if (result.status === 'rejected') log.error('Failed to store a feed item', {...describe(batch[j]), error: result.reason})
+        })
+    }
+}
+
+/** What identifies an incoming item in a log line. */
+function itemFields(item: ChannelItemData) {
+    return {itemGuid: item.guid, itemTitle: item.title ?? null, itemLink: item.link ?? null, itemDate: item.date ?? null}
+}
+
+/**
  * Whether persisting `entity` would change nothing stored: the same content
- * hash, and the same values in the columns the hash leaves out. Items stored
- * before content hashes (NULL) are written, which records their hash.
+ * hash, the same values in the columns the hash leaves out, and a search row.
+ * Items stored before content hashes (NULL) are written, which records their
+ * hash.
  */
 function storedUnchanged(entity: ServerFeedItem, existing: FeedItemFingerprint | undefined) {
     return existing !== undefined
+        // an item whose search row is missing (a write that failed) is written again
+        && existing.indexed
         && existing.content_hash !== null
         && existing.content_hash === entity.content_hash
         && existing.unhashed === unhashedColumns({

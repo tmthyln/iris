@@ -225,6 +225,8 @@ export interface FeedItemFingerprint {
     summary_source_hash: string | null
     /** The stored columns ingest writes that content_hash leaves out, as `unhashedColumns` renders them. */
     unhashed: string
+    /** Whether the item has its text_search row (through text_search_key); a refresh rewrites one that hasn't. */
+    indexed: boolean
 }
 
 /**
@@ -347,11 +349,15 @@ export async function getFeedItemFingerprintsByGuids(
         // on source_feed it reads every item of the feed instead (#217).
         const {results} = await db
             .prepare(`
-                SELECT guid, date, content_hash, summary_source_hash,
-                       season, episode, enclosure_length, enclosure_type, duration_unit, keywords
-                FROM feed_item WHERE +source_feed = ? AND guid IN (${placeholders})`)
+                SELECT feed_item.guid, feed_item.date, feed_item.content_hash, feed_item.summary_source_hash,
+                       feed_item.season, feed_item.episode, feed_item.enclosure_length, feed_item.enclosure_type,
+                       feed_item.duration_unit, feed_item.keywords,
+                       text_search_key.id IS NOT NULL AS indexed
+                FROM feed_item
+                LEFT JOIN text_search_key ON text_search_key.table_name = 'feed_item' AND text_search_key.guid = feed_item.guid
+                WHERE +feed_item.source_feed = ? AND feed_item.guid IN (${placeholders})`)
             .bind(feedGuid, ...chunk)
-            .all<Parameters<typeof unhashedColumns>[0] & {guid: string, content_hash: string | null, summary_source_hash: string | null}>()
+            .all<Parameters<typeof unhashedColumns>[0] & {guid: string, content_hash: string | null, summary_source_hash: string | null, indexed: number}>()
 
         for (const row of results) {
             fingerprints.set(row.guid, {
@@ -359,6 +365,7 @@ export async function getFeedItemFingerprintsByGuids(
                 content_hash: row.content_hash,
                 summary_source_hash: row.summary_source_hash,
                 unhashed: unhashedColumns(row),
+                indexed: row.indexed === 1,
             })
         }
     }

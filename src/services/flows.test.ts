@@ -507,7 +507,7 @@ describe('refreshFeed', () => {
             await refreshWith(new Response(body, {headers: {'content-type': 'application/rss+xml'}}))
 
             const statements = prepare.mock.calls.map(([sql]) => sql)
-            expect(statements.filter(sql => /INSERT INTO feed_item|text_search/.test(sql))).toEqual([])
+            expect(statements.filter(sql => /^\s*(?:INSERT|UPDATE|DELETE)\b[\s\S]*\b(?:feed_item|text_search)/.test(sql))).toEqual([])
             expect(await row('ep-1')).toEqual(before)
         })
 
@@ -528,6 +528,38 @@ describe('refreshFeed', () => {
             await refreshWith(rssResponse([item()]))
 
             expect((await row('ep-1'))!.content_hash).toEqual(expect.any(String))
+        })
+
+        test('writes an unchanged item again when its search row is missing', async () => {
+            await refreshWith(rssResponse([item()]))
+            // as a search write lost to an overloaded database would leave it
+            await db.batch([
+                db.prepare("DELETE FROM text_search WHERE guid = 'ep-1'"),
+                db.prepare("DELETE FROM text_search_key WHERE guid = 'ep-1'"),
+            ])
+
+            const body = buildRss({title: 'Feed A', guid: 'feed-a', items: [item()]})
+                .replace('<channel>', '<channel><lastBuildDate>Wed, 01 Jan 2025 00:00:00 GMT</lastBuildDate>')
+            await refreshWith(new Response(body, {headers: {'content-type': 'application/rss+xml'}}))
+
+            expect(await db.prepare("SELECT title FROM text_search WHERE guid = 'ep-1'").all()).toMatchObject({results: [{title: 'Episode 1'}]})
+        })
+
+        test('logs an item it could not store with its feed, file and item, and stores the rest', async () => {
+            const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+            const body = buildRss({title: 'Feed A', guid: 'feed-a', items: [item(), item({guid: 'untitled', title: 'REMOVE-ME', link: 'https://example.com/untitled'})]})
+                .replace('<title>REMOVE-ME</title>', '')
+
+            await refreshWith(new Response(body, {headers: {'content-type': 'application/rss+xml'}}))
+
+            expect(await row('ep-1')).not.toBeNull()
+            expect(await row('untitled')).toBeNull()
+            const file = await db.prepare('SELECT cached_file FROM feed_file').first<{cached_file: string}>()
+            expect(error).toHaveBeenCalledWith(expect.objectContaining({
+                message: 'Failed to store a feed item',
+                feedGuid: 'feed-a', feedUrl: SOURCE_URL, cachedFile: file!.cached_file,
+                itemGuid: 'untitled', itemTitle: null, itemLink: 'https://example.com/untitled',
+            }))
         })
 
         test('keeps one search row per item, updated in place', async () => {

@@ -594,6 +594,7 @@ describe('getFeedItemFingerprintsByGuids', () => {
         expect(fingerprints.get('known')).toEqual({
             date: new Date(dateAt(3)), content_hash: 'hash-known', summary_source_hash: null,
             unhashed: unhashedColumns({date: dateAt(3), season: 2, episode: 5, enclosure_length: null, enclosure_type: null, duration_unit: null, keywords: 'a,b'}),
+            indexed: true,
         })
         expect(fingerprints.get('bare')).toMatchObject({date: null, content_hash: null, summary_source_hash: null})
     })
