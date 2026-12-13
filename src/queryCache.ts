@@ -18,7 +18,7 @@ import {report} from './telemetry.ts'
 const STORAGE_KEY = 'query-cache'
 
 /** First key segments of the queries kept across page loads. */
-const PERSISTED_KEYS = new Set(['feeds', 'stream', 'bookmarks'])
+const PERSISTED_KEYS = new Set(['feeds', 'stream', 'bookmarks', 'feed'])
 
 /** Reads and writes fail soft: the app works without a persisted cache, only not offline. */
 const storage = {

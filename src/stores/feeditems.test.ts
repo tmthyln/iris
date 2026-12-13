@@ -2,7 +2,7 @@ import {createPinia, setActivePinia} from 'pinia'
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
 import client from '../client.ts'
 import {hasPendingChanges, pendingItemUpdates} from '../outbox.ts'
-import {err, makeFullItem, makeItem, ok, stubClient, stubClientPending, okPatch} from '../testing/helpers.ts'
+import {err, makeFullItem, makeItem, stubClient, okPatch} from '../testing/helpers.ts'
 import {IDBFactory} from 'fake-indexeddb'
 import {useDownloadStore} from './downloads.ts'
 import {useFeedItemStore} from './feeditems.ts'
@@ -13,68 +13,6 @@ beforeEach(() => {
     localStorage.clear()
 })
 afterEach(() => vi.restoreAllMocks())
-
-describe('loadFullItem', () => {
-    it('fetches once and serves later calls from the cache', async () => {
-        const item = makeFullItem()
-        stubClient('getFeedItem', ok(item))
-        const store = useFeedItemStore()
-
-        expect(await store.loadFullItem(item.guid)).toEqual(item)
-        expect(await store.loadFullItem(item.guid)).toEqual(item)
-        expect(vi.mocked(client.getFeedItem)).toHaveBeenCalledOnce()
-    })
-
-    it('deduplicates concurrent requests for the same item', async () => {
-        const item = makeFullItem()
-        const {spy, resolve} = stubClientPending('getFeedItem')
-        const store = useFeedItemStore()
-
-        const first = store.loadFullItem(item.guid)
-        const second = store.loadFullItem(item.guid)
-        resolve(ok(item))
-        expect(await first).toEqual(item)
-        expect(await second).toEqual(item)
-        expect(spy).toHaveBeenCalledOnce()
-    })
-
-    it('returns null on failure without caching, so a retry refetches', async () => {
-        stubClient('getFeedItem', err())
-        const store = useFeedItemStore()
-        expect(await store.loadFullItem('g')).toBeNull()
-
-        const item = makeFullItem({guid: 'g'})
-        stubClient('getFeedItem', ok(item))
-        expect(await store.loadFullItem('g')).toEqual(item)
-    })
-})
-
-describe('loadAdjacent', () => {
-    it('caches adjacent items per guid', async () => {
-        const adjacent = {prev: makeItem(), next: null}
-        stubClient('getAdjacentFeedItems', ok(adjacent))
-        const store = useFeedItemStore()
-
-        expect(await store.loadAdjacent('g')).toEqual(adjacent)
-        expect(await store.loadAdjacent('g')).toEqual(adjacent)
-        expect(vi.mocked(client.getAdjacentFeedItems)).toHaveBeenCalledOnce()
-    })
-})
-
-describe('prefetchItem', () => {
-    it('warms the full item and adjacent caches', async () => {
-        const item = makeFullItem()
-        stubClient('getFeedItem', ok(item))
-        stubClient('getAdjacentFeedItems', ok({prev: null, next: null}))
-        const store = useFeedItemStore()
-
-        store.prefetchItem(item.guid)
-        await vi.waitFor(() => {
-            expect(store.fetched[item.guid]).toBe(true)
-            expect(store.adjacentCache[item.guid]).toBeDefined()
-        })
-    })
-})
 
 describe('bookmarking', () => {
     it('bookmarkItem updates the item and the item store, content included', async () => {
@@ -313,15 +251,7 @@ describe('finished and bookmarks changed offline', () => {
         expect(await pending()).toEqual({a: {progress: 0.3, bookmarked: true}})
     })
 
-    it('show on an item fetched while they are still waiting', async () => {
-        offline()
-        const store = useFeedItemStore()
-        const item = makeItem()
-        await store.markItemAsComplete(item)
 
-        stubClient('getFeedItem', ok(makeFullItem({guid: item.guid, finished: false})))
-        expect((await store.loadFullItem(item.guid))?.finished).toBe(true)
-    })
 })
 
 describe('the copy kept with a download', () => {

@@ -4,8 +4,7 @@ import {useFeedStore} from "../stores/feeds.ts";
 import {computed, nextTick, ref, watch} from "vue";
 import {useIntersectionObserver, useSessionStorage, useTitle} from "@vueuse/core";
 import {safeLinkUrl, useUnescapedHTML} from "../htmlproc.ts";
-import type {FeedItem} from "../types.ts";
-import client from "../client.ts";
+import {useFeedItemsList} from "../composables/useItemLists.ts";
 
 const props = defineProps<{
     guid: string,
@@ -128,50 +127,24 @@ async function toggleNotifyEnabled(value: boolean) {
     await feedStore.setNotifyEnabled(props.guid, value)
 }
 
-const PAGE_SIZE = 20
-const feedItems = ref<FeedItem[]>([])
-const visibleFeedItems = computed(() =>
-    showFinished.value ? feedItems.value : feedItems.value.filter(item => !item.finished)
-)
-const isFetching = ref(false)
-/** Where the next page starts; null once the last page is in. */
-const nextCursor = ref<string | null>(null)
-const hasMore = ref(true)
+// The feed's items for the current settings: a query each, kept across
+// visits (and page loads), so switching back is instant.
+const feedList = useFeedItemsList(() => props.guid, () => ({
+    includeFinished: showFinished.value,
+    sort: sortAscending.value ? 'asc' : 'desc',
+}))
+const visibleFeedItems = feedList.items
+const isFetching = computed(() => feedList.loadState.value === 'loading')
+const hasMore = feedList.hasMore
 
-async function fetchPage(cursor: string | null) {
-    isFetching.value = true
-    const result = await client.getFeedFeedItems(props.guid, {
-        includeFinished: showFinished.value,
-        sortOrder: sortAscending.value ? 'asc' : 'desc',
-        limit: PAGE_SIZE,
-        cursor,
-    })
-    isFetching.value = false
-    if (result.ok) {
-        nextCursor.value = result.data.nextCursor
-        hasMore.value = result.data.nextCursor !== null
-        return result.data.items
-    }
-    return []
-}
-
-async function loadInitialPage() {
-    feedItems.value = []
-    hasMore.value = true
-    feedItems.value = await fetchPage(null)
-}
-
-async function loadMore() {
+function loadMore() {
     if (isFetching.value || !hasMore.value) return
-    const data = await fetchPage(nextCursor.value)
-    feedItems.value.push(...data)
+    void feedList.loadMore()
 }
-
-watch([() => props.guid, showFinished, sortAscending], loadInitialPage, {immediate: true})
 
 const loadMoreSentinel = ref<HTMLElement>()
 useIntersectionObserver(loadMoreSentinel, ([entry]) => {
-    if (entry.isIntersecting) void loadMore()
+    if (entry.isIntersecting) loadMore()
 })
 </script>
 

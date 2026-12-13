@@ -207,17 +207,3 @@ describe('persistence', () => {
         expect((await store.getFull('a'))?.encoded_content).toBe('body')
     })
 })
-
-describe('the item page', () => {
-    it('shows a saved bookmark with its content when the API cannot be reached', async () => {
-        const first = useItemStore()
-        first.upsert([makeFullItem({guid: 'a', bookmarked: true, encoded_content: 'read later'})])
-        await flushPromises()
-
-        setActivePinia(createPinia())
-        await useItemStore().hydrate()
-        stubClient('getFeedItem', {ok: false, status: null, error: 'Network unavailable'})
-        const full = await useFeedItemStore().loadFullItem('a')
-        expect(full?.encoded_content).toBe('read later')
-    })
-})

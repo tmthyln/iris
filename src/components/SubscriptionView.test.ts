@@ -52,7 +52,7 @@ describe('item pages', () => {
         const items = [makeFullItem(), makeFullItem()]
         const {wrapper, feed} = await mountSubscription({items})
         expect(vi.mocked(client.getFeedFeedItems)).toHaveBeenCalledExactlyOnceWith(
-            feed.guid, {includeFinished: false, sortOrder: 'desc', limit: 20, cursor: null})
+            feed.guid, {includeFinished: false, sortOrder: 'desc', limit: 20})
         expect(wrapper.text()).toContain(items[0].title)
         expect(wrapper.find('h2').text()).toBe('Unseen Posts')
     })

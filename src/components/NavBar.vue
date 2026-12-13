@@ -4,7 +4,7 @@ import {useRouter} from "vue-router";
 import {refDebounced, onKeyStroke, useIntersectionObserver} from "@vueuse/core";
 import client from "../client.ts";
 import type {FeedItemPreview} from "../types.ts";
-import {useLatestAsync} from "../composables/useLatestAsync.ts";
+import {useInfiniteQuery} from "@pinia/colada";
 import NotificationBell from "./NotificationBell.vue";
 
 const router = useRouter()
@@ -17,22 +17,44 @@ const commandStatus = ref<'idle' | 'running' | 'success' | 'error'>('idle')
 
 const PAGE_SIZE = 20
 
-const searchResults = ref<FeedItemPreview[]>([])
-const searchOffset = ref(0)
-const searchHasMore = ref(false)
 const searchResultsEl = ref<HTMLElement>()
 const searchSentinel = ref<HTMLElement>()
-
-const {execute: search, isLoading: searchLoading} = useLatestAsync(
-    async (query: string, offset: number) => {
-        const result = await client.searchFeedItems(query, {limit: PAGE_SIZE, offset})
-        return result.ok ? result.data : null
-    }
-)
 
 const debouncedInput = refDebounced(searchInput, 300)
 
 const isCommand = computed(() => searchInput.value.startsWith('/'))
+
+// The query searched for, once typing settles: at least 3 characters.
+const searchQuery = computed(() => {
+    const query = debouncedInput.value.trim()
+    return !debouncedInput.value.startsWith('/') && query.length >= 3 ? query : ''
+})
+
+// ['search', q]: offset pages (results are ordered by rank, which has no
+// stable key to page by), kept briefly and never persisted.
+const search = useInfiniteQuery(() => ({
+    key: ['search', searchQuery.value],
+    enabled: searchQuery.value !== '',
+    initialPageParam: 0,
+    query: async ({pageParam}: {pageParam: number}) => {
+        const result = await client.searchFeedItems(searchQuery.value, {limit: PAGE_SIZE, offset: pageParam})
+        if (!result.ok) throw new Error(result.error)
+        return result.data
+    },
+    getNextPageParam: (last: FeedItemPreview[], all: FeedItemPreview[][]) =>
+        last.length === PAGE_SIZE ? all.reduce((count, page) => count + page.length, 0) : null,
+    staleTime: 60_000,
+    gcTime: 5 * 60_000,
+}))
+
+// Only for the input as it is now: nothing while it is too short or a command.
+const searchResults = computed<FeedItemPreview[]>(() => {
+    const current = searchInput.value.trim()
+    if (isCommand.value || current.length < 3 || searchQuery.value === '') return []
+    return search.data.value?.pages.flat() ?? []
+})
+const searchLoading = computed(() => search.asyncStatus.value === 'loading')
+const searchHasMore = computed(() => searchResults.value.length > 0 && search.hasNextPage.value)
 const placeholder = computed(() => isCommand.value ? 'Enter command...' : 'Search posts and podcasts...')
 
 const commands = [
@@ -51,41 +73,13 @@ const listLength = computed(() =>
     isCommand.value ? matchingCommands.value.length : searchResults.value.length
 )
 
-// Reset selection and clear results immediately when input is too short
-watch(searchInput, (newVal) => {
+watch(searchInput, () => {
     selectedIndex.value = -1
-    if (isCommand.value || newVal.trim().length < 3) {
-        searchResults.value = []
-        searchOffset.value = 0
-        searchHasMore.value = false
-    }
-})
-
-// Trigger search after debounce settles
-watch(debouncedInput, async (newVal) => {
-    if (isCommand.value) return
-    const query = newVal.trim()
-    if (query.length < 3) return
-
-    const results = await search(query, 0)
-    if (results !== null) {
-        searchResults.value = results
-        searchOffset.value = results.length
-        searchHasMore.value = results.length === PAGE_SIZE
-    }
 })
 
 async function loadMoreResults() {
     if (!searchHasMore.value || searchLoading.value) return
-    const query = searchInput.value.trim()
-    if (query.length < 3) return
-
-    const results = await search(query, searchOffset.value)
-    if (results !== null) {
-        searchResults.value = [...searchResults.value, ...results]
-        searchOffset.value += results.length
-        if (results.length < PAGE_SIZE) searchHasMore.value = false
-    }
+    await search.loadNextPage({cancelRefetch: false})
 }
 
 useIntersectionObserver(searchSentinel, ([entry]) => {
@@ -172,9 +166,6 @@ function openSearch(initialText?: string) {
     showSearch.value = true
     if (initialText !== undefined) {
         searchInput.value = initialText
-        searchResults.value = []
-        searchOffset.value = 0
-        searchHasMore.value = false
     }
     commandStatus.value = 'idle'
     void nextTick(() => {

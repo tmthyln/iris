@@ -178,7 +178,7 @@ describe('failure', () => {
 })
 
 describe('offline', () => {
-    it('shows the copy kept with a download when the item cannot be fetched', async () => {
+    it('shows a downloaded item from the item store when the item cannot be fetched', async () => {
         const feed = makeFeed({type: 'podcast', title: 'The Show'})
         const item = makeItem({source_feed: feed.guid, title: 'Episode One', description: '<p id="desc">About it</p>', enclosure_url: 'https://example.com/a.mp3'})
         localStorage.setItem('iris-feeds', JSON.stringify([feed]))
@@ -189,7 +189,8 @@ describe('offline', () => {
 
         const {wrapper} = await mountApp(ItemView, {props: {guid: item.guid}})
         const downloads = useDownloadStore()
-        downloads.downloadedItems[item.guid] = item
+        // As the downloads store does when it loads its items.
+        useItemStore().upsert([item])
         downloads.statuses[item.guid] = {state: 'downloaded', size: 1, downloadedAt: '2024-01-05T12:00:00Z'}
         await flushPromises()
         localStorage.clear()

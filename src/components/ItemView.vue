@@ -1,13 +1,10 @@
 <script setup lang="ts">
-import {computed, onMounted, ref, watch} from "vue";
+import {computed, ref, watch} from "vue";
 import {useTimeAgo, useTitle} from "@vueuse/core";
 import {useRouter} from "vue-router";
 import {useFeedStore} from "../stores/feeds.ts";
 import {useFeedItemStore} from "../stores/feeditems.ts";
-import {useItemStore} from "../stores/items.ts";
-import {useQueueStore} from "../stores/queue.ts";
-import {useDownloadStore} from "../stores/downloads.ts";
-import {type AdjacentFeedItems, type FeedItem} from "../types.ts";
+import {prefetchItem, useItem} from "../composables/useItem.ts";
 import {safeLinkUrl, sanitizeHTML, useUnescapedHTML} from "../htmlproc.ts";
 import AudioControls from "./AudioControls.vue";
 import TranscriptView from "./TranscriptView.vue";
@@ -19,71 +16,46 @@ const props = defineProps<{
 const router = useRouter()
 const feedStore = useFeedStore()
 const feedItemStore = useFeedItemStore()
-const itemStore = useItemStore()
-const queueStore = useQueueStore()
-const downloadStore = useDownloadStore()
 
-const fetchedItem = ref<FeedItem | null>(null)
-const fetchFailed = ref(false)
-// When the API cannot be reached (offline), a queued, downloaded or
-// bookmarked item still has a page: the copy kept with it, which has no full
-// content.
-const offlineItem = computed<FeedItem | null>(() => {
-    if (!fetchFailed.value) return null
-    const copy = queueStore.items.find(i => i.guid === props.guid)
-        ?? downloadStore.downloadedItems[props.guid]
-        ?? itemStore.items[props.guid]
-    return copy ? {...copy, encoded_content: ''} : null
-})
-const feedItem = computed(() => offlineItem.value ?? fetchedItem.value)
+// The item and its neighbours, from the item store: fetched when online, and
+// whatever copy it holds otherwise (queued, downloaded, bookmarked or listed
+// items, the pinned ones with their content).
+const {item: feedItem, adjacent, adjacentGuids} = useItem(() => props.guid)
 const feed = computed(() => feedItem.value ? feedStore.getFeedById(feedItem.value.source_feed) : null)
-const isFetchingItem = ref(true)
-const adjacent = ref<AdjacentFeedItems>({ prev: null, next: null })
 const transcriptOpen = ref(false)
 const titleLink = computed(() => safeLinkUrl(feedItem.value?.link))
 const descriptionHtml = computed(() => sanitizeHTML(feedItem.value?.description))
 const contentHtml = computed(() => sanitizeHTML(feedItem.value?.encoded_content))
 useTitle(computed(() => feedItem.value ? `${feedItem.value.title} — Iris` : 'Iris'))
-async function fetchFeedItem() {
-    const guid = props.guid
-    fetchFailed.value = false
-    const [data, adjacentData] = await Promise.all([
-        feedItemStore.loadFullItem(guid),
-        feedItemStore.loadAdjacent(guid),
-    ])
-    // Bail out if the user navigated away while we were loading.
-    if (guid !== props.guid) return
 
-    if (data) {
-        fetchedItem.value = data;
-        isFetchingItem.value = false
+// Opening a post reads it, once per visit. Through the store, so it leaves
+// the unread list at once and is kept to send if the API can't be reached.
+const markedRead = new Set<string>()
+watch([() => props.guid, () => feedItem.value !== null], async ([guid, held]) => {
+    if (!held || markedRead.has(guid)) return
+    markedRead.add(guid)
+    await feedStore.afterFeedsLoaded(async () => {
+        const item = feedItem.value
+        if (!item || item.guid !== guid) return
+        if (feedStore.getFeedById(item.source_feed)?.type === 'blog' && !item.finished) {
+            await feedItemStore.markItemAsComplete(item)
+        }
+    })
+}, {immediate: true})
 
-        // Opening a post reads it. Through the store, so it leaves the
-        // unread list at once and is kept to send if the API can't be reached.
-        await feedStore.afterFeedsLoaded(async () => {
-            const itemFeed = feedStore.getFeedById(data.source_feed)
-            if (itemFeed?.type === 'blog' && !data.finished && fetchedItem.value) {
-                await feedItemStore.markItemAsComplete(fetchedItem.value)
-            }
-        })
-    } else {
-        fetchFailed.value = true
-    }
-    if (adjacentData) {
-        adjacent.value = adjacentData
-        if (adjacentData.prev) feedItemStore.prefetchItem(adjacentData.prev.guid)
-        if (adjacentData.next) feedItemStore.prefetchItem(adjacentData.next.guid)
-    }
-}
+// The neighbours are fetched ahead, so stepping through a feed is instant.
+watch(adjacentGuids, guids => {
+    if (guids?.prev) void prefetchItem(guids.prev)
+    if (guids?.next) void prefetchItem(guids.next)
+})
+
 function navigateTo(guid: string) {
     void router.push({ name: 'item', params: { guid } })
 }
 watch(() => props.guid, () => {
     window.scrollTo(0, 0)
     transcriptOpen.value = false
-    void fetchFeedItem()
 })
-onMounted(fetchFeedItem)
 </script>
 
 <template>

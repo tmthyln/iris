@@ -3,6 +3,7 @@ import {reactive, ref, toRaw} from "vue";
 import type {FeedItemPreview} from "../types.ts";
 import {apiFetch, mediaPath, newRequestId, REQUEST_ID_HEADER} from "../client.ts";
 import {report} from "../telemetry.ts";
+import {useItemStore} from "./items.ts";
 
 /* ── Types ── */
 
@@ -205,6 +206,9 @@ export const useDownloadStore = defineStore('downloads', () => {
                 }
             }
             totalStorageUsed.value = total
+            // Into the item store too, so the item page works offline for a
+            // downloaded item. (The item store keeps the newer of two copies.)
+            useItemStore().upsert(Object.values(downloadedItems))
             void navigator.storage?.persist?.()
 
             // Process any deletions that were scheduled before the page was closed

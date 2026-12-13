@@ -1,8 +1,6 @@
 import {defineStore} from "pinia";
-import type {AdjacentFeedItems, FeedItem, FeedItemPreview, FeedItemUpdate} from "../types.ts";
-import client from '../client'
+import type {FeedItem, FeedItemPreview, FeedItemUpdate} from "../types.ts";
 import {flushOutbox, pendingItemUpdates, putItemUpdate} from '../outbox.ts'
-import {prefetchImagesFromHtml} from "../htmlproc.ts";
 import {useDownloadStore} from "./downloads.ts";
 import {useItemStore} from "./items.ts";
 import {addToBookmarksList} from "../composables/useItemLists.ts";
@@ -29,66 +27,8 @@ export async function adopt(items: (FeedItemPreview | FeedItem)[]): Promise<stri
 }
 
 export const useFeedItemStore = defineStore('feeditems', {
-    state: () => ({
-        /** Items whose full copy was fetched from the API this session (not an offline copy). */
-        fetched: {} as Record<string, true>,
-        adjacentCache: {} as Record<string, AdjacentFeedItems>,
-        inflightFull: {} as Record<string, Promise<FeedItem | null> | undefined>,
-        inflightAdjacent: {} as Record<string, Promise<AdjacentFeedItems | null> | undefined>,
-
-    }),
+    state: () => ({}),
     actions: {
-        /**
-         * The item with its full content: from the API the first time this
-         * session, from the item store after that. Without an answer from the
-         * API (offline), whatever copy the item store holds with its content
-         * (a pinned item keeps its content on disk), or null.
-         */
-        async loadFullItem(guid: string): Promise<FeedItem | null> {
-            const itemStore = useItemStore()
-            if (this.fetched[guid]) {
-                const held = await itemStore.getFull(guid)
-                if (held) return held
-            }
-            const inflight = this.inflightFull[guid]
-            if (inflight) return inflight
-
-            const promise = (async () => {
-                const result = await client.getFeedItem(guid)
-                if (result.ok) {
-                    await adopt([result.data])
-                    // An offline copy is used, but fetched again next time.
-                    if (!result.fromCache) this.fetched[guid] = true
-                }
-                delete this.inflightFull[guid]
-                // The held copy: the one just fetched, unless it was older.
-                return itemStore.getFull(guid)
-            })()
-            this.inflightFull[guid] = promise
-            return promise
-        },
-        async loadAdjacent(guid: string): Promise<AdjacentFeedItems | null> {
-            if (this.adjacentCache[guid]) return this.adjacentCache[guid]
-            const inflight = this.inflightAdjacent[guid]
-            if (inflight) return inflight
-
-            const promise = (async () => {
-                const result = await client.getAdjacentFeedItems(guid)
-                const data = result.ok ? result.data : null
-                if (data && !(result.ok && result.fromCache)) this.adjacentCache[guid] = data
-                delete this.inflightAdjacent[guid]
-                return data
-            })()
-            this.inflightAdjacent[guid] = promise
-            return promise
-        },
-        prefetchItem(guid: string) {
-            // Fire-and-forget: warms the in-memory store, then the browser HTTP cache for any embedded images.
-            void this.loadFullItem(guid).then(item => {
-                if (item) prefetchImagesFromHtml(item.encoded_content, item.description)
-            })
-            void this.loadAdjacent(guid)
-        },
         async bookmarkItem(feedItem: FeedItemPreview) {
             if (await this.applyUpdate(feedItem, {bookmarked: true})) {
                 // The bookmarks list shows items from the item store.

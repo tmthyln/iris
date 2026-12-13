@@ -4,6 +4,7 @@ import client from "../client.ts";
 import {flushOutbox, hasPendingQueueChanges, putQueueChange, type QueueChange} from "../outbox.ts";
 import {useDownloadStore} from "./downloads.ts";
 import {useItemStore} from "./items.ts";
+import {adopt} from "./feeditems.ts";
 
 const STORAGE_KEY = 'iris-queue'
 
@@ -76,6 +77,8 @@ export const useQueueStore = defineStore('queue', {
                 const saved = loadQueueFromStorage()
                 if (saved.length) {
                     this.items = saved
+                    // The item page works offline for a queued item.
+                    useItemStore().upsert(saved)
                     ensureDownloaded(saved)
                 }
             }
@@ -87,6 +90,7 @@ export const useQueueStore = defineStore('queue', {
             const result = synced ? await client.getQueue() : null
             const items = result?.ok ? result.data : null
             if (items) {
+                void adopt(items)
                 this.items = items
                 saveQueueToStorage(items)
                 ensureDownloaded(items)
@@ -191,6 +195,7 @@ export const useQueueStore = defineStore('queue', {
             return hasPendingQueueChanges()
         },
         adoptServerItems(items: FeedItemPreview[]) {
+            void adopt(items)
             this.items = items
             saveQueueToStorage(items)
         },
