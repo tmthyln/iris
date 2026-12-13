@@ -5,14 +5,12 @@ import {useItemStore} from "./items.ts";
 import {addToBookmarksList} from "../composables/useItemLists.ts";
 
 /**
- * Which items each list shows, applied to the items as they are now: a list
- * holds the GUIDs the server returned, and an item leaves (or rejoins) it as
- * soon as a change here (finishing it, opening a blog post, unbookmarking)
- * makes it stop (or start again) matching, without waiting for a reload.
+ * Which items the bookmarks list shows, applied to the items as they are now:
+ * it holds the GUIDs the server returned, and an item leaves (or rejoins) it
+ * as soon as it is unbookmarked (or bookmarked again) here, without waiting
+ * for a reload. Streams have their own filters (src/lib/streams.ts).
  */
 export const listFilters = {
-    /** The home page: unread items. */
-    recent: (item: FeedItemPreview) => !item.finished,
     bookmarked: (item: FeedItemPreview) => item.bookmarked,
 }
 
@@ -43,7 +41,7 @@ export const useFeedItemStore = defineStore('feeditems', {
         async markItemAsComplete(feedItem: FeedItemPreview, progress: number | null = null) {
             const effectiveProgress = progress ? Math.min(1, progress) : null
             const update = effectiveProgress ? {finished: true, progress: effectiveProgress} : {finished: true}
-            // Leaves the recent list through listFilters.
+            // Leaves the streams of unfinished items through their filters.
             await this.applyUpdate(feedItem, update)
         },
         async markItemAsIncomplete(feedItem: FeedItemPreview) {

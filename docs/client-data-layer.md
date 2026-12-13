@@ -187,7 +187,6 @@ const streams = {
     unread:     {title: 'Unread',       filter: {v: 1, status: ['unread', 'inProgress'], queued: false}, sort: 'date-desc'},
     unplayed:   {title: 'New episodes', filter: {v: 1, feedType: 'podcast', status: ['unread'], queued: false}, sort: 'date-desc'},
     inProgress: {title: 'In progress',  filter: {v: 1, status: ['inProgress']}, sort: 'date-desc'},
-    tech:       {title: 'Tech',         filter: {v: 1, feedType: 'blog', categories: ['tech'], status: ['unread']}, sort: 'date-desc'},
 }
 ```
 
@@ -219,7 +218,7 @@ both sides. Notes:
 
 **Where streams come from.** Three origins, one shape:
 
-- **Built-in**: a few code-defined streams (the four above), always present,
+- **Built-in**: a few code-defined streams (the three above), always present,
   not editable or deletable. Home is `unread`.
 - **User-defined**: created and edited in the app, stored in D1 (a `stream`
   table: `id`, `title`, `filter_json`, `sort`, `position`, `origin`,
@@ -481,7 +480,7 @@ Each step ships on its own and leaves the app working.
 6. **(Done)** **Queue and downloads** onto the item store (the queue as GUIDs in its own store, its order saved in `iris-data.cache`, rather than a `['queue']` query: it changes locally first and the server follows); migrate the downloads `items`
    store.
 7. **(Done)** **Remove the service worker API cache** and `fromCache` (the home page's notice now follows a list's failed load while it shows saved items).
-8. **Built-in streams**: the filter spec and validator, the `stream`
+8. **(Done)** **Built-in streams**: the filter spec and validator, the `stream`
    parameter, and UI to pick one.
 9. **User-defined streams**: the `stream` table, `GET/POST/PATCH/DELETE
    /api/stream`, and an editor.

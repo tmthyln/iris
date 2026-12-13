@@ -201,6 +201,8 @@ interface CursorOptions {
 
 interface GetFeedItemsOptions extends CursorOptions {
     bookmarked?: boolean
+    /** A stream's id (src/lib/streams.ts); not with `bookmarked`. */
+    stream?: string
 }
 
 interface GetFeedFeedItemsOptions extends CursorOptions {
@@ -232,8 +234,8 @@ const client = {
     getAdjacentFeedItems(itemGuid: string) {
         return request(o => rpc.api.feeditem[':guid'].adjacent.$get({param: {guid: param(itemGuid)}}, o))
     },
-    async getFeedItems({bookmarked, limit, cursor}: GetFeedItemsOptions = {}) {
-        return asPage(await request(o => rpc.api.feeditem.$get({query: {bookmarked: bookmarked || undefined, limit, cursor: cursor ?? undefined}}, o)))
+    async getFeedItems({bookmarked, stream, limit, cursor}: GetFeedItemsOptions = {}) {
+        return asPage(await request(o => rpc.api.feeditem.$get({query: {bookmarked: bookmarked || undefined, stream, limit, cursor: cursor ?? undefined}}, o)))
     },
     modifyFeedItem(itemGuid: string, updateData: FeedItemUpdate) {
         return request(o => rpc.api.feeditem[':guid'].$patch({param: {guid: param(itemGuid)}, json: updateData}, o))

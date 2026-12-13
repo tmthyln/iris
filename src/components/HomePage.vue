@@ -1,21 +1,25 @@
 <script setup lang="ts">
 import SubscriptionPreview from "./SubscriptionPreview.vue";
-import {nextTick, onMounted, ref} from "vue";
-import {useIntersectionObserver, useTitle} from "@vueuse/core";
+import {computed, nextTick, onMounted, ref} from "vue";
+import {useIntersectionObserver, useLocalStorage, useTitle} from "@vueuse/core";
 import ItemPreview from "./ItemPreview.vue";
 import {useFeedStore} from "../stores/feeds.ts";
-import {useUnreadList} from "../composables/useItemLists.ts";
+import {useStreamList} from "../composables/useItemLists.ts";
+import {BUILTIN_STREAMS, builtinStream} from "../lib/streams.ts";
 import client from "../client.ts";
 
 const feedStore = useFeedStore()
-const unread = useUnreadList()
-onMounted(() => void unread.load())
+// The stream shown: one of the built-in streams, remembered on this device.
+const chosenStream = useLocalStorage('iris-home-stream', 'unread')
+const stream = computed(() => builtinStream(chosenStream.value) ?? BUILTIN_STREAMS[0])
+const list = useStreamList(() => stream.value.id)
+onMounted(() => void list.load())
 useTitle('Iris')
 
 const loadMoreSentinel = ref<HTMLElement>()
 useIntersectionObserver(loadMoreSentinel, ([entry]) => {
     if (entry.isIntersecting) {
-        void unread.loadMore()
+        void list.loadMore()
     }
 })
 
@@ -115,33 +119,45 @@ async function importOpml(event: Event) {
 
     <section class="section">
       <h2 class="title is-2">
-        Recent Unread Items
+        {{ stream.title }}
       </h2>
-      <p v-if="unread.stale.value" class="notification is-warning is-light py-2 px-4 mb-5">
+      <div class="tabs is-small mb-5">
+        <ul>
+          <li v-for="option in BUILTIN_STREAMS" :key="option.id" :class="{'is-active': option.id === stream.id}">
+            <a href="#" @click.prevent="chosenStream = option.id">{{ option.title }}</a>
+          </li>
+        </ul>
+      </div>
+      <p v-if="list.stale.value" class="notification is-warning is-light py-2 px-4 mb-5">
         Couldn't reach the server, so these are the items saved when Iris was last online. They may be out of date.
       </p>
 
       <div>
         <ItemPreview
-          v-for="feedItem in unread.items.value"
+          v-for="feedItem in list.items.value"
           :key="feedItem.guid"
           :feed-item="feedItem"
           class="mb-6"
         />
-        <div v-if="unread.loadState.value === 'loading' && unread.items.value.length === 0">
+        <div v-if="list.loadState.value === 'loading' && list.items.value.length === 0">
           Loading items...
         </div>
-        <div v-else-if="unread.loadState.value === 'error' && unread.items.value.length === 0">
+        <div v-else-if="list.loadState.value === 'error' && list.items.value.length === 0">
           Couldn't load your items.
-          <button class="button is-small" @click="unread.reload()">
+          <button class="button is-small" @click="list.reload()">
             Retry
           </button>
         </div>
-        <div v-else-if="unread.items.value.length === 0 && unread.loadState.value === 'loaded'">
-          You don't have any unread items from any feeds. Yay, inbox zero!
+        <div v-else-if="list.items.value.length === 0 && list.loadState.value === 'loaded'">
+          <template v-if="stream.id === 'unread'">
+            You don't have any unread items from any feeds. Yay, inbox zero!
+          </template>
+          <template v-else>
+            Nothing in {{ stream.title }} right now.
+          </template>
         </div>
-        <div v-if="unread.hasMore.value" ref="loadMoreSentinel" class="has-text-centered py-4">
-          <span v-if="unread.loadState.value === 'loading'" class="has-text-grey">Loading...</span>
+        <div v-if="list.hasMore.value" ref="loadMoreSentinel" class="has-text-centered py-4">
+          <span v-if="list.loadState.value === 'loading'" class="has-text-grey">Loading...</span>
         </div>
       </div>
     </section>

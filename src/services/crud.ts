@@ -3,6 +3,7 @@ import {type RawFeed, type RawFeedFile, type RawFeedItem, type RawFeedSource, ty
 import {type ChannelData, type ChannelItemData, computeFeedItemContentHash, sha256Encode} from "./utils/files";
 import {type FetchSuccessFileResult} from "./types";
 import {type ItemCursor, keyset, type SortOrder, toPage} from "./utils/cursor";
+import type {ItemFilter, StreamSort} from "../lib/streams";
 
 export async function getAdjacentFeedItems(db: D1Database, guid: string) {
     const current = await db
@@ -124,6 +125,58 @@ export async function getFeedItems(db: D1Database, options: GetFeedItemsOptions 
         where: 'feed.active = TRUE AND feed_item.finished = FALSE',
         params: [],
     }, options.sortOrder ?? 'desc', options)
+}
+
+/**
+ * The WHERE conditions of a stream filter (the Worker's interpreter of
+ * src/lib/streams.ts; `matchesFilter` is the app's, and a test keeps them in
+ * agreement). Only values are bound: the filter never reaches the SQL text.
+ * `queued` is the playback queue's GUIDs (from the ItemQueue Durable Object),
+ * needed only when the filter has `queued`.
+ */
+export function streamConditions(filter: ItemFilter, queued: string[] = []): {where: string, params: unknown[]} {
+    const conditions: string[] = []
+    const params: unknown[] = []
+    if (filter.status) {
+        const byStatus = {
+            unread: '(feed_item.finished = FALSE AND feed_item.progress = 0)',
+            inProgress: '(feed_item.finished = FALSE AND feed_item.progress > 0)',
+            finished: 'feed_item.finished = TRUE',
+        }
+        conditions.push(filter.status.length ? `(${filter.status.map(status => byStatus[status]).join(' OR ')})` : 'FALSE')
+    }
+    if (filter.queued !== undefined) {
+        conditions.push(`feed_item.guid ${filter.queued ? 'IN' : 'NOT IN'} (SELECT value FROM json_each(?))`)
+        params.push(JSON.stringify(queued))
+    }
+    if (filter.feedType) {
+        conditions.push('feed.type = ?')
+        params.push(filter.feedType)
+    }
+    if (filter.categories) {
+        // Whole entries of the comma-joined list, ignoring case and spaces around commas.
+        const entries = `',' || replace(replace(lower(feed.categories), ', ', ','), ' ,', ',') || ','`
+        conditions.push(filter.categories.length
+            ? `(${filter.categories.map(() => `instr(${entries}, ',' || ? || ',') > 0`).join(' OR ')})`
+            : 'FALSE')
+        params.push(...filter.categories)
+    }
+    return {where: conditions.length ? conditions.join(' AND ') : 'TRUE', params}
+}
+
+interface GetStreamItemsOptions extends PageOptions {
+    /** The playback queue's GUIDs, for a filter with `queued`. */
+    queued?: string[]
+}
+
+/** A stream's items, from active feeds, a cursor page at a time. */
+export async function getStreamItems(db: D1Database, filter: ItemFilter, sort: StreamSort, options: GetStreamItemsOptions = {}) {
+    const {where, params} = streamConditions(filter, options.queued)
+    return itemPage(db, {
+        from: 'feed_item JOIN feed ON feed_item.source_feed = feed.guid',
+        where: `feed.active = TRUE AND ${where}`,
+        params,
+    }, sort === 'date-asc' ? 'asc' : 'desc', options)
 }
 
 interface GetFeedItemsForFeedOptions extends PageOptions {

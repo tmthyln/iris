@@ -437,6 +437,24 @@ describe('GET /api/feeditem', () => {
         expect(await guids(`/api/feeditem?limit=1&cursor=${first.next_cursor}`, env)).toEqual(['item-1'])
     })
 
+    test('stream= lists a built-in stream, reading the queue for its filter', async () => {
+        await seed()
+        await seedFeedItem('feed-a', {guid: 'item-started', progress: 0.4})
+        const {env} = testEnv()
+        await getQueue(env).enqueueItem('item-1')
+
+        // unread: unfinished and not queued
+        expect((await guids('/api/feeditem?stream=unread', env)).sort()).toEqual(['item-3', 'item-started'])
+        expect(await guids('/api/feeditem?stream=inProgress', env)).toEqual(['item-started'])
+        await getQueue(env).clearQueue()
+    })
+
+    test('rejects an unknown stream, and a stream with bookmarked', async () => {
+        const {env} = testEnv()
+        await expectError(await app.request('/api/feeditem?stream=nope', {}, env), 400, 'Unknown stream: nope')
+        await expectError(await app.request('/api/feeditem?stream=unread&bookmarked=true', {}, env), 400, 'bookmarked and stream cannot be combined')
+    })
+
     test('caps the page size', async () => {
         await seed()
         const {env} = testEnv()

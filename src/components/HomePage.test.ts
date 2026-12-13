@@ -48,7 +48,7 @@ describe('recent unread items', () => {
     it('loads the recent items on mount and renders them', async () => {
         const items = [makeFullItem(), makeFullItem()]
         const {wrapper} = await mountHome(items)
-        expect(vi.mocked(client.getFeedItems)).toHaveBeenCalledExactlyOnceWith({limit: 20})
+        expect(vi.mocked(client.getFeedItems)).toHaveBeenCalledExactlyOnceWith({stream: 'unread', limit: 20})
         expect(wrapper.text()).toContain(items[0].title)
         expect(wrapper.text()).toContain(items[1].title)
     })
@@ -71,6 +71,22 @@ describe('recent unread items', () => {
         await wrapper.findAll('button').find(b => b.text() === 'Retry')!.trigger('click')
         await flushPromises()
         expect(wrapper.text()).toContain('Recovered Item')
+    })
+})
+
+describe('streams', () => {
+    it('switches to another stream and remembers the choice', async () => {
+        const {wrapper} = await mountHome([])
+        expect(wrapper.text()).toContain('Yay, inbox zero!')
+
+        const episode = makeFullItem({title: 'A New Episode'})
+        vi.mocked(client.getFeedItems).mockResolvedValue(okPage([episode]))
+        await wrapper.findAll('.tabs a').find(a => a.text() === 'New episodes')!.trigger('click')
+        await flushPromises()
+        expect(vi.mocked(client.getFeedItems)).toHaveBeenLastCalledWith({stream: 'unplayed', limit: 20})
+        expect(wrapper.text()).toContain('A New Episode')
+        expect(localStorage.getItem('iris-home-stream')).toBe('unplayed')
+        localStorage.removeItem('iris-home-stream')
     })
 })
 

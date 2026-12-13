@@ -1,18 +1,23 @@
 /**
- * The home page's unread list and the bookmarks list, as Pinia Colada infinite
- * queries (docs/client-data-layer.md §2).
+ * The item lists, as Pinia Colada infinite queries (docs/client-data-layer.md
+ * §2): streams (the home page), the bookmarks and a feed's items.
  *
  * A page is GUIDs plus the cursor of the next page: the query function merges
  * the items into the item store (`adopt`) and keeps only their GUIDs. What a
- * list shows is its GUIDs, looked up in the item store, filtered by
- * `listFilters`, so an item leaves (or rejoins) a list the moment a change
- * here makes it stop (or start) matching, without a refetch. Both lists are
- * persisted (src/queryCache.ts), and so are the items they reference.
+ * list shows is its GUIDs, looked up in the item store, filtered by its
+ * filter (a stream's, or `listFilters`), so an item leaves (or rejoins) a
+ * list the moment a change here makes it stop (or start) matching, without a
+ * refetch. The lists are persisted (src/queryCache.ts), and so are the items
+ * they reference.
  */
 import {useInfiniteQuery, useQueryCache, type EntryKey, type UseInfiniteQueryData} from '@pinia/colada'
 import {computed} from 'vue'
 import client, {type ItemPage} from '../client.ts'
+import {SAVED_GC_TIME} from '../queryCache.ts'
+import {BUILTIN_STREAMS, BUILTIN_STREAMS_VERSION, builtinStream, matchesFilter} from '../lib/streams.ts'
 import {adopt, listFilters, useFeedItemStore} from '../stores/feeditems.ts'
+import {useFeedStore} from '../stores/feeds.ts'
+import {useQueueStore} from '../stores/queue.ts'
 import {useItemStore} from '../stores/items.ts'
 import type {ApiResult, FeedItem, FeedItemPreview, LoadingState} from '../types.ts'
 
@@ -25,7 +30,9 @@ export interface ListPage {
 
 export type ListData = UseInfiniteQueryData<ListPage, string | null>
 
-export const UNREAD_KEY = ['stream', 'unread']
+/** A stream's list key: its version is part of it, so a changed definition starts afresh. */
+export const streamKey = (id: string) => ['stream', id, BUILTIN_STREAMS_VERSION]
+export const UNREAD_KEY = streamKey('unread')
 export const BOOKMARKS_KEY = ['bookmarks']
 /** First segment of a feed page's key: `['feed', feedGuid, 'items', {includeFinished, sort}]`. */
 export const FEED_ITEMS_KEY = 'feed'
@@ -61,7 +68,6 @@ function listQuery({key, fetchPage, gcTime}: ListOptions) {
 /** Cursor paging options: only the keys that are set, as the API client takes them. */
 const page = (cursor: string | null) => ({limit: PAGE_SIZE, ...(cursor ? {cursor} : {})})
 
-const MONTH = 30 * 24 * 60 * 60_000
 
 function useItemList(options: ListOptions) {
     const itemStore = useItemStore()
@@ -99,20 +105,35 @@ function useItemList(options: ListOptions) {
     }
 }
 
-/** The home page: unread items of active feeds, newest first. Kept a month unused. */
-export const useUnreadList = () => useItemList({
-    key: () => UNREAD_KEY,
-    fetchPage: cursor => client.getFeedItems(page(cursor)),
-    matches: listFilters.recent,
-    gcTime: MONTH,
-})
+/**
+ * A stream's items (src/lib/streams.ts), shown while they match its filter as
+ * they are now: the item's read status, its feed (once the feed list is
+ * known) and whether it is queued. Kept a week unused.
+ */
+export function useStreamList(streamId: () => string) {
+    const feedStore = useFeedStore()
+    const queueStore = useQueueStore()
+    const stream = () => builtinStream(streamId()) ?? BUILTIN_STREAMS[0]
+    return useItemList({
+        key: () => streamKey(stream().id),
+        fetchPage: cursor => client.getFeedItems({stream: stream().id, ...page(cursor)}),
+        matches: item => matchesFilter(item, stream().filter, {
+            feed: feedStore.getFeedById(item.source_feed),
+            isQueued: queueStore.guids.includes(item.guid),
+        }),
+        gcTime: SAVED_GC_TIME,
+    })
+}
 
-/** Bookmarked items, newest first. Kept a month unused. */
+/** The home page's default stream: unread items not in the queue, newest first. */
+export const useUnreadList = () => useStreamList(() => 'unread')
+
+/** Bookmarked items, newest first. Kept a week unused. */
 export const useBookmarksList = () => useItemList({
     key: () => BOOKMARKS_KEY,
     fetchPage: cursor => client.getFeedItems({bookmarked: true, ...page(cursor)}),
     matches: listFilters.bookmarked,
-    gcTime: MONTH,
+    gcTime: SAVED_GC_TIME,
 })
 
 export interface FeedListParams {
@@ -129,7 +150,7 @@ export const useFeedItemsList = (feedGuid: () => string, params: () => FeedListP
     key: () => [FEED_ITEMS_KEY, feedGuid(), 'items', {...params()}],
     fetchPage: cursor => client.getFeedFeedItems(feedGuid(), {includeFinished: params().includeFinished, sortOrder: params().sort, ...page(cursor)}),
     matches: item => params().includeFinished || !item.finished,
-    gcTime: 7 * 24 * 60 * 60_000,
+    gcTime: SAVED_GC_TIME,
 })
 
 /** Put a just-bookmarked item at the top of the cached bookmarks list (when it is loaded). */

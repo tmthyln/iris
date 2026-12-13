@@ -3,6 +3,7 @@ import {computed} from "vue";
 import {useQuery, useQueryCache} from "@pinia/colada";
 import type {Feed, LoadingState} from "../types.ts";
 import client from "../client.ts";
+import {SAVED_GC_TIME} from "../queryCache.ts";
 
 /** The feed list's query key (persisted: src/queryCache.ts). */
 export const FEEDS_KEY = ['feeds']
@@ -43,8 +44,8 @@ export const useFeedStore = defineStore('feeds', () => {
             return result.data
         },
         staleTime: 5 * 60_000,
-        // Kept for a month unused, so the app knows its feeds after a long time offline.
-        gcTime: 30 * 24 * 60 * 60_000,
+        // Kept a week unused, so the app knows its feeds after a long time offline.
+        gcTime: SAVED_GC_TIME,
     })
     if (legacy) void queryCache.invalidateQueries({key: FEEDS_KEY, exact: true})
 

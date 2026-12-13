@@ -1,20 +1,27 @@
 import {afterEach, describe, expect, it, vi} from 'vitest'
-import {defineComponent, h} from 'vue'
+import {defineComponent, h, ref} from 'vue'
 import client from '../client.ts'
 import {useFeedItemStore} from '../stores/feeditems.ts'
-import {err, flushPromises, makeFullItem, makeItem, mountApp, okPage, okPatch, stubClient, stubClientPending} from '../testing/helpers.ts'
-import {listedGuids, useBookmarksList, useUnreadList} from './useItemLists.ts'
+import {err, flushPromises, makeFeed, makeFullItem, makeItem, mountApp, ok, okPage, okPatch, stubClient, stubClientPending} from '../testing/helpers.ts'
+import {listedGuids, UNREAD_KEY, useBookmarksList, useStreamList} from './useItemLists.ts'
+import {useQueryCache} from '@pinia/colada'
+import {SAVED_GC_TIME} from '../queryCache.ts'
+import {useFeedStore} from '../stores/feeds.ts'
+import {useQueueStore} from '../stores/queue.ts'
 
 afterEach(() => vi.restoreAllMocks())
 
-type Lists = {unread: ReturnType<typeof useUnreadList>, bookmarks: ReturnType<typeof useBookmarksList>}
+type Lists = {unread: ReturnType<typeof useStreamList>, bookmarks: ReturnType<typeof useBookmarksList>}
 
-/** A component using both lists, as the home page and the side panel do. */
-async function mountLists() {
+/**
+ * A component using a stream and the bookmarks, as the home page and the side
+ * panel do; the stream is the unread one unless another is named.
+ */
+async function mountLists(streamId: string | (() => string) = 'unread') {
     let lists!: Lists
     const mounted = await mountApp(defineComponent({
         setup() {
-            lists = {unread: useUnreadList(), bookmarks: useBookmarksList()}
+            lists = {unread: useStreamList(typeof streamId === 'string' ? () => streamId : streamId), bookmarks: useBookmarksList()}
             return () => h('div')
         },
     }))
@@ -36,7 +43,7 @@ describe('the unread list', () => {
         const items = [makeFullItem(), makeFullItem()]
         stubLists(items)
         const {lists} = await mountLists()
-        expect(vi.mocked(client.getFeedItems)).toHaveBeenCalledWith({limit: 20})
+        expect(vi.mocked(client.getFeedItems)).toHaveBeenCalledWith({stream: 'unread', limit: 20})
         expect(guids(lists.unread.items.value)).toEqual(guids(items))
         expect(lists.unread.items.value[0]).not.toHaveProperty('encoded_content')
         expect(lists.unread.loadState.value).toBe('loaded')
@@ -52,7 +59,7 @@ describe('the unread list', () => {
         const next = [first[19], makeFullItem()]
         vi.mocked(client.getFeedItems).mockImplementation(() => Promise.resolve(okPage(next)))
         await lists.unread.loadMore()
-        expect(vi.mocked(client.getFeedItems)).toHaveBeenLastCalledWith({limit: 20, cursor: 'after-20'})
+        expect(vi.mocked(client.getFeedItems)).toHaveBeenLastCalledWith({stream: 'unread', limit: 20, cursor: 'after-20'})
         expect(lists.unread.items.value).toHaveLength(21)
         expect(lists.unread.hasMore.value).toBe(false)
     })
@@ -122,6 +129,53 @@ describe('the unread list', () => {
         resolve(okPage([]))
         await flushPromises()
         expect(spy.mock.calls.filter(([o]) => !o?.bookmarked)).toHaveLength(1)
+    })
+})
+
+describe('streams', () => {
+    it('drops an unread item from the unread stream the moment it is queued', async () => {
+        const item = makeFullItem()
+        stubLists([item])
+        stubClient('queueFeedItem', ok([makeItem({guid: item.guid})]))
+        const {lists} = await mountLists()
+        expect(guids(lists.unread.items.value)).toEqual([item.guid])
+
+        await useQueueStore().addItem(lists.unread.items.value[0])
+        expect(lists.unread.items.value).toEqual([])
+    })
+
+    it('applies the feed\'s fields once the feed list is known', async () => {
+        const blog = makeFeed({type: 'blog'})
+        const podcast = makeFeed({type: 'podcast'})
+        const [post, episode] = [makeFullItem({source_feed: blog.guid}), makeFullItem({source_feed: podcast.guid})]
+        vi.spyOn(client, 'getFeedItems').mockImplementation(options => Promise.resolve(okPage(options?.bookmarked ? [] : [post, episode])))
+        const {lists: {unread: list}} = await mountLists('unplayed')
+        expect(vi.mocked(client.getFeedItems)).toHaveBeenCalledWith({stream: 'unplayed', limit: 20})
+        // Before the feeds are known, nothing is held back.
+        expect(guids(list.items.value)).toEqual([post.guid, episode.guid])
+
+        useFeedStore().feeds = [blog, podcast]
+        expect(guids(list.items.value)).toEqual([episode.guid])
+    })
+})
+
+describe('a list no longer shown', () => {
+    it('stays cached (and saved), so switching back to it needs no request', async () => {
+        vi.spyOn(client, 'getFeedItems').mockImplementation(() => Promise.resolve(okPage([makeFullItem()])))
+        const streamId = ref('unread')
+        await mountLists(() => streamId.value)
+        streamId.value = 'unplayed'
+        await flushPromises()
+        expect(useQueryCache().get(UNREAD_KEY)).toBeDefined()
+
+        streamId.value = 'unread'
+        await flushPromises()
+        expect(vi.mocked(client.getFeedItems).mock.calls.filter(([o]) => !o?.bookmarked).map(([o]) => o?.stream)).toEqual(['unread', 'unplayed'])
+    })
+
+    it('is kept for less than the longest delay a timer allows', () => {
+        // Colada removes an unused entry with setTimeout, which fires at once past 2^31 - 1 ms.
+        expect(SAVED_GC_TIME).toBeLessThan(2 ** 31 - 1)
     })
 })
 

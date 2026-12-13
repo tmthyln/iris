@@ -17,6 +17,16 @@ import {report} from './telemetry.ts'
 
 const STORAGE_KEY = 'query-cache'
 
+const DAY = 24 * 60 * 60_000
+
+/**
+ * How long a saved query (the feed list, the item lists) is kept unused: a
+ * week; then it is dropped, and its persisted copy with it. (Colada removes
+ * an unused entry with `setTimeout(…, gcTime)`, and a delay past 2^31 - 1 ms,
+ * about 24.8 days, overflows and fires at once: never go near that.)
+ */
+export const SAVED_GC_TIME = 7 * DAY
+
 /** First key segments of the queries kept across page loads. */
 const PERSISTED_KEYS = new Set(['feeds', 'stream', 'bookmarks', 'feed'])
 

@@ -27,6 +27,7 @@ import {
     getBookmarkedFeedItems,
     getFeedItems,
     getFeedItemsForFeed,
+    getStreamItems,
     createFeedFile,
     listTranscriptsForItem,
     updateTranscriptStatus,
@@ -50,6 +51,7 @@ import {getQueue} from "./queue";
 import {failIfOrphaned, servePinnedAudio, TRANSCRIPT_DEFAULT_MODEL, transcriptInstanceId, type TranscribeParams} from "./transcription";
 import {dispatchTasks} from "./tasks";
 import {decodeCursor} from './utils/cursor'
+import {builtinStream} from '../lib/streams'
 import {log, sanitizeId, traced, withLogContext} from "./utils/log";
 
 type Bindings = {Bindings: Env}
@@ -322,12 +324,26 @@ const feedItemRoutes = new Hono<Bindings>()
     .get('/feeditem', validator('query', (value, c) => {
         const page = pageQuery(value)
         if (!page) return apiError(c, 400, 'Invalid cursor')
-        return {...page, bookmarked: queryBool(value.bookmarked)}
+        const stream = queryValue(value.stream)
+        if (stream !== undefined && !builtinStream(stream)) return apiError(c, 400, `Unknown stream: ${stream}`)
+        const bookmarked = queryBool(value.bookmarked)
+        if (stream !== undefined && bookmarked) return apiError(c, 400, 'bookmarked and stream cannot be combined')
+        const query: PageQuery & {bookmarked?: boolean, stream?: string} = {...page, bookmarked, stream}
+        return query
     }), async (c) => {
         const query = c.req.valid('query')
-        const page = query.bookmarked
-            ? await getBookmarkedFeedItems(c.env.DB, pageOptions(query))
-            : await getFeedItems(c.env.DB, pageOptions(query))
+        // A stream (src/lib/streams.ts); without one, the unfinished items
+        // (as before streams; old clients ask for that) or the bookmarks.
+        const stream = query.stream ? builtinStream(query.stream) : null
+        let page
+        if (stream) {
+            const queued = stream.filter.queued === undefined ? [] : await getQueue(c.env).getItems()
+            page = await getStreamItems(c.env.DB, stream.filter, stream.sort, {...pageOptions(query), queued})
+        } else if (query.bookmarked) {
+            page = await getBookmarkedFeedItems(c.env.DB, pageOptions(query))
+        } else {
+            page = await getFeedItems(c.env.DB, pageOptions(query))
+        }
         return pageResponse(c, query, page)
     })
     .get('/feeditem/:guid', async (c) => {
