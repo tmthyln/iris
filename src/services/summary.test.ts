@@ -70,6 +70,26 @@ describe('summarizeFeedItem', () => {
         expect(await stored('ep')).toEqual({summary: null, summary_source_hash: null})
     })
 
+    test('reads an OpenAI-style reply, with thinking turned off', async () => {
+        await seedFeedItem('feed-a', {guid: 'ep', description: LONG})
+        const {ai, env: testEnvironment} = fakeAi({choices: [{message: {role: 'assistant', content: 'A show about bees.'}}]})
+
+        await summarizeFeedItem('ep', testEnvironment)
+
+        expect(ai.run.mock.calls[0][1]).toMatchObject({chat_template_kwargs: {enable_thinking: false}})
+        expect(await stored('ep')).toEqual({summary: 'A show about bees.', summary_source_hash: await summarySourceHash(LONG)})
+    })
+
+    test('logs, and does not retry, an error no retry can fix', async () => {
+        await seedFeedItem('feed-a', {guid: 'ep', description: LONG})
+        const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+        await expect(summarizeFeedItem('ep', fakeAi(new Error('5028: @cf/x/y was deprecated on 2026-11-20.')).env)).resolves.toBeUndefined()
+
+        expect(error).toHaveBeenCalledWith(expect.objectContaining({message: 'Summary model unavailable; not retrying', model: SUMMARY_MODEL, feedItemGuid: 'ep'}))
+        expect(await stored('ep')).toEqual({summary: null, summary_source_hash: null})
+    })
+
     test('throws (so the queue retries) when the model fails or returns nothing', async () => {
         await seedFeedItem('feed-a', {guid: 'ep', description: LONG})
 

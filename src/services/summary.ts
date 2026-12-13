@@ -15,8 +15,32 @@ export const SUMMARY_THRESHOLD_CHARS = 600
 /** Description text sent to the model is cut to this, to bound the prompt. */
 const MAX_INPUT_CHARS = 8000
 
-/** Workers AI model used for preview summaries. */
-export const SUMMARY_MODEL = '@cf/meta/llama-3.1-8b-instruct-fp8'
+/**
+ * Workers AI model used for preview summaries. Gemma 4 thinks before it
+ * answers unless told not to (`enable_thinking: false` below); left on, the
+ * thinking used up `max_tokens` and the reply came back empty. Workers AI
+ * retires models (5028: llama-3.1-8b-instruct-fp8 went on 2026-11-20 and every
+ * summary failed from then), which `isPermanentModelError` reports once
+ * instead of retrying.
+ */
+export const SUMMARY_MODEL = '@cf/google/gemma-4-26b-a4b-it'
+
+/**
+ * Workers AI errors no retry can fix: no such model (5007), invalid model id
+ * (3042), model terms not accepted (5016), account not allowed (5018), model
+ * deprecated (5028), paid plan required (5035). The binding's error message
+ * starts with the code.
+ */
+export function isPermanentModelError(error: unknown): boolean {
+    return error instanceof Error && /^(?:5007|3042|5016|5018|5028|5035)\b/.test(error.message)
+}
+
+/** The reply text: older models answer in `response`, OpenAI-style ones in `choices[0].message.content`. */
+export function replyText(result: unknown): string {
+    const r = result as {response?: unknown, choices?: {message?: {content?: unknown}}[]} | null
+    const text = r?.response ?? r?.choices?.[0]?.message?.content
+    return typeof text === 'string' ? text : ''
+}
 
 const SYSTEM_PROMPT = [
     'You write the preview text for an item in a feed reader.',
@@ -89,7 +113,8 @@ export function cleanSummary(text: string): string {
  * Generate and store the preview summary of one item (the
  * `summarize-feed-item` task). A no-op when the item is gone, its description
  * is short, or the stored summary was already made from this description.
- * Throws when the model fails, so the queue retries.
+ * Throws when the model fails, so the queue retries, except for errors no
+ * retry can fix (`isPermanentModelError`), which are logged instead.
  */
 export async function summarizeFeedItem(guid: string, env: Env) {
     const db = env.DB
@@ -106,16 +131,25 @@ export async function summarizeFeedItem(guid: string, env: Env) {
 
     const text = descriptionText(item.description).slice(0, MAX_INPUT_CHARS)
     const startedAt = Date.now()
-    const result = await env.AI.run(SUMMARY_MODEL, {
-        messages: [
-            {role: 'system', content: SYSTEM_PROMPT},
-            {role: 'user', content: `Title: ${item.title}\n\nDescription:\n${text}`},
-        ],
-        max_tokens: 200,
-        temperature: 0.2,
-    }) as {response?: unknown}
+    let result: unknown
+    try {
+        result = await env.AI.run(SUMMARY_MODEL, {
+            messages: [
+                {role: 'system', content: SYSTEM_PROMPT},
+                {role: 'user', content: `Title: ${item.title}\n\nDescription:\n${text}`},
+            ],
+            max_tokens: 200,
+            temperature: 0.2,
+            chat_template_kwargs: {enable_thinking: false},
+        })
+    } catch (error) {
+        if (!isPermanentModelError(error)) throw error
+        // Retrying can't help; the item keeps showing its description.
+        log.error('Summary model unavailable; not retrying', {model: SUMMARY_MODEL, feedItemGuid: guid, error})
+        return
+    }
 
-    const summary = typeof result.response === 'string' ? cleanSummary(result.response) : ''
+    const summary = cleanSummary(replyText(result))
     if (!summary) throw new Error('Summary model returned no text')
 
     // The description may have changed while the model ran; only store a
