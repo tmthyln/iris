@@ -83,47 +83,25 @@ abstract class ServerEntity {
             guid,
         } = input
 
-        // SQLite doesn't support UPSERT for virtual tables
-
-        const existingRecord = await db
-            .prepare('SELECT guid FROM text_search WHERE guid = ? AND table_name = ?')
-            .bind(guid, this.tableName)
-            .first()
-
-        if (existingRecord) {
-            await db
-                .prepare(`
-                    UPDATE text_search SET
-                        title = ?,
-                        alias = ?,
-                        description = ?,
-                        author = ?,
-                        content = ?,
-                        categories = ?,
-                        keywords = ?
-                    WHERE guid = ? AND table_name = ?
-                `)
-                .bind(
-                    title, alias, description, author, content, categories.join(','), keywords.join(','),
-                    guid, this.tableName,
+        // text_search (FTS5) can't index guid, and has no UPSERT, so the row is
+        // found through text_search_key (migration 0020), whose id is its
+        // rowid: claim a key, drop the entity's old row, insert the new one.
+        // One batch is one transaction, so two persists of the same entity
+        // can't leave two rows.
+        const fields = [title, alias, description, author, content, categories.join(','), keywords.join(',')]
+        const key = 'SELECT id FROM text_search_key WHERE table_name = ? AND guid = ?'
+        await db.batch([
+            db.prepare('INSERT INTO text_search_key (table_name, guid) VALUES (?, ?) ON CONFLICT DO NOTHING')
+                .bind(this.tableName, guid),
+            db.prepare(`DELETE FROM text_search WHERE rowid = (${key})`)
+                .bind(this.tableName, guid),
+            db.prepare(`
+                INSERT INTO text_search (
+                    rowid, title, alias, description, author, content, categories, keywords, guid, table_name
                 )
-                .run()
-        } else {
-            await db
-                .prepare(`
-                    INSERT INTO text_search (
-                        title, alias, description, author, content, categories, keywords,
-                        guid, table_name
-                    ) VALUES (
-                         ?, ?, ?, ?, ?, ?, ?,
-                         ?, ?
-                    )`)
-                .bind(
-                    title, alias, description, author, content, categories.join(','), keywords.join(','),
-                    guid, this.tableName,
-                )
-                .run()
-        }
+                SELECT id, ?, ?, ?, ?, ?, ?, ?, guid, table_name FROM text_search_key WHERE table_name = ? AND guid = ?`)
+                .bind(...fields, this.tableName, guid),
+        ])
 
         return this
     }

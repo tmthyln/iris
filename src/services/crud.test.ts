@@ -18,6 +18,7 @@ import {
     getFeedFilesForFeed,
     getFeedItemDateRange,
     getFeedItemFingerprintsByGuids,
+    unhashedColumns,
     getFeedItems,
     getFeedItemsForFeed,
     getFeedMaxItemDate,
@@ -584,14 +585,17 @@ describe('getFeedItemFingerprintsByGuids', () => {
     test('returns fingerprints only for guids that exist in the feed', async () => {
         await seedFeed({guid: 'feed-a'})
         await seedFeed({guid: 'feed-b'})
-        await seedFeedItem('feed-a', {guid: 'known', date: dateAt(3), content_hash: 'hash-known'})
+        await seedFeedItem('feed-a', {guid: 'known', date: dateAt(3), content_hash: 'hash-known', season: 2, episode: 5, keywords: 'a,b'})
         await seedFeedItem('feed-a', {guid: 'bare', date: null, content_hash: null})
         await seedFeedItem('feed-b', {guid: 'elsewhere', date: dateAt(1), content_hash: 'hash-elsewhere'})
 
         const fingerprints = await getFeedItemFingerprintsByGuids(db, 'feed-a', ['known', 'bare', 'elsewhere', 'missing'])
         expect([...fingerprints.keys()].sort()).toEqual(['bare', 'known'])
-        expect(fingerprints.get('known')).toEqual({date: new Date(dateAt(3)), content_hash: 'hash-known', summary_source_hash: null})
-        expect(fingerprints.get('bare')).toEqual({date: null, content_hash: null, summary_source_hash: null})
+        expect(fingerprints.get('known')).toEqual({
+            date: new Date(dateAt(3)), content_hash: 'hash-known', summary_source_hash: null,
+            unhashed: unhashedColumns({date: dateAt(3), season: 2, episode: 5, enclosure_length: null, enclosure_type: null, duration_unit: null, keywords: 'a,b'}),
+        })
+        expect(fingerprints.get('bare')).toMatchObject({date: null, content_hash: null, summary_source_hash: null})
     })
 
     test("chunks the IN-list under D1's 100-parameter limit", async () => {
@@ -609,8 +613,8 @@ describe('getFeedItemFingerprintsByGuids', () => {
         const requested = Array.from({length: 250}, (_, i) => `bulk-${i}`)
         const fingerprints = await getFeedItemFingerprintsByGuids(db, 'feed-a', requested)
         expect(fingerprints.size).toBe(total)
-        expect(fingerprints.get('bulk-0')).toEqual({date: new Date(dateAt(0)), content_hash: 'hash-0', summary_source_hash: null})
-        expect(fingerprints.get(`bulk-${total - 1}`)).toEqual({date: new Date(dateAt(total - 1)), content_hash: `hash-${total - 1}`, summary_source_hash: null})
+        expect(fingerprints.get('bulk-0')).toMatchObject({date: new Date(dateAt(0)), content_hash: 'hash-0', summary_source_hash: null})
+        expect(fingerprints.get(`bulk-${total - 1}`)).toMatchObject({date: new Date(dateAt(total - 1)), content_hash: `hash-${total - 1}`, summary_source_hash: null})
         expect(fingerprints.has(`bulk-${total}`)).toBe(false)
     })
 })

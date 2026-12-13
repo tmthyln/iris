@@ -495,6 +495,48 @@ describe('refreshFeed', () => {
 
             expect(await row('ep-1')).toMatchObject({description: 'first, corrected', bookmarked: 1, progress: 0.5, finished: 1})
         })
+
+        test('writes nothing for items that are stored unchanged', async () => {
+            await refreshWith(rssResponse([item(), item({guid: 'ep-2', title: 'Episode 2', pubDate: pubDate(2)})]))
+            const before = await row('ep-1')
+            const prepare = vi.spyOn(db, 'prepare')
+
+            // a different file (a per-request <lastBuildDate>), the same items
+            const body = buildRss({title: 'Feed A', guid: 'feed-a', items: [item(), item({guid: 'ep-2', title: 'Episode 2', pubDate: pubDate(2)})]})
+                .replace('<channel>', '<channel><lastBuildDate>Wed, 01 Jan 2025 00:00:00 GMT</lastBuildDate>')
+            await refreshWith(new Response(body, {headers: {'content-type': 'application/rss+xml'}}))
+
+            const statements = prepare.mock.calls.map(([sql]) => sql)
+            expect(statements.filter(sql => /INSERT INTO feed_item|text_search/.test(sql))).toEqual([])
+            expect(await row('ep-1')).toEqual(before)
+        })
+
+        test('writes an item whose only change is outside the content hash', async () => {
+            const enclosure = {url: 'https://example.com/ep-1.mp3', length: 1234, type: 'audio/mpeg'}
+            await refreshWith(rssResponse([item({enclosure})]))
+
+            await refreshWith(rssResponse([item({enclosure, pubDate: pubDate(4)})]))
+            expect(await row('ep-1')).toMatchObject({date: dateAt(4)})
+
+            await refreshWith(rssResponse([item({enclosure: {...enclosure, length: 5678, type: 'audio/mp4'}, pubDate: pubDate(4)})]))
+            expect(await row('ep-1')).toMatchObject({enclosure_length: 5678, enclosure_type: 'audio/mp4'})
+        })
+
+        test('writes an item stored before content hashes, recording its hash', async () => {
+            await seedFeedItem('feed-a', {guid: 'ep-1', title: 'Episode 1', date: dateAt(1), content_hash: null})
+
+            await refreshWith(rssResponse([item()]))
+
+            expect((await row('ep-1'))!.content_hash).toEqual(expect.any(String))
+        })
+
+        test('keeps one search row per item, updated in place', async () => {
+            await refreshWith(rssResponse([item()]))
+            await refreshWith(rssResponse([item({title: 'Episode 1, retitled'})]))
+
+            const {results} = await db.prepare("SELECT t.rowid AS rowid, t.title, k.id FROM text_search t JOIN text_search_key k ON k.id = t.rowid WHERE t.guid = 'ep-1'").all()
+            expect(results).toEqual([{rowid: expect.any(Number), title: 'Episode 1, retitled', id: expect.any(Number)}])
+        })
     })
 
     describe('feed and source freshness', () => {

@@ -1,4 +1,4 @@
-import {ServerFeed, ServerFeedFile, ServerFeedSource} from "./models";
+import {ServerFeed, ServerFeedFile, type ServerFeedItem, ServerFeedSource} from "./models";
 import {
     createFeedFile,
     createFeedItem,
@@ -12,6 +12,7 @@ import {
     updateFeedUpdateFrequency,
     type FeedChannelMetadata,
     type FeedItemFingerprint,
+    unhashedColumns,
 } from "./crud";
 import {computeFeedItemContentHash, fetchRssFile, parseRssText, sha256Encode, type ChannelData} from "./utils/files";
 import {fetchArchiveList, waybackSnapshotUrl} from "./utils/wayback";
@@ -136,9 +137,12 @@ export async function refreshFeed(feedGuid: string, env: Env, ctx?: ExecutionCon
         }
         await feedSource.persistTo(db)
 
-        // persist items (existing behavior preserved)
+        // Persist the items that are new or differ from the stored copy. Most
+        // files repeat items unchanged, and writing those (with their search
+        // rows) was nearly all of the refresh's database work.
         await Promise.allSettled(classified.map(async ({item, content_hash}) => {
             const entity = await createFeedItem(feed, item, content_hash)
+            if (storedUnchanged(entity, fingerprints.get(item.guid))) return
             return entity.persistTo(db)
         }))
 
@@ -419,18 +423,36 @@ export async function fetchArchiveSnapshot(task: FetchArchiveSnapshotTask, env: 
     // only the ones this snapshot adds can need a summary.
     const known = await getFeedItemFingerprintsByGuids(db, task.feedGuid, parsed.items.map(i => i.guid))
 
-    // persist feed items (duplicates handled by ON CONFLICT)
-    await Promise.allSettled(parsed.items.map(async item => {
+    // Persist only the items not stored yet: stored ones stay as they are
+    // (and so does their search row, which an old snapshot's copy would
+    // otherwise overwrite). ON CONFLICT still covers a concurrent insert.
+    const added = parsed.items.filter(item => !known.has(item.guid))
+    await Promise.allSettled(added.map(async item => {
         const entity = await createFeedItem(feed, item)
         return entity.defer().persistTo(db)
     }))
 
-    const added = parsed.items.filter(item => !known.has(item.guid))
     await summarizeIngested(env, added, known)
 
     // Older items can still be among the newest 21 the frequency is taken
     // from: a live feed often lists only its latest few.
     if (added.length > 0) await updateFeedUpdateFrequency(db, task.feedGuid)
+}
+
+/**
+ * Whether persisting `entity` would change nothing stored: the same content
+ * hash, and the same values in the columns the hash leaves out. Items stored
+ * before content hashes (NULL) are written, which records their hash.
+ */
+function storedUnchanged(entity: ServerFeedItem, existing: FeedItemFingerprint | undefined) {
+    return existing !== undefined
+        && existing.content_hash !== null
+        && existing.content_hash === entity.content_hash
+        && existing.unhashed === unhashedColumns({
+            ...entity,
+            date: entity.date ? entity.date.toISOString() : null,
+            keywords: entity.keywords.join(','),
+        })
 }
 
 /**

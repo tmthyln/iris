@@ -47,7 +47,7 @@ export async function summarySourceHash(description: string | null): Promise<str
  */
 export async function planSummaries(
     items: ReadonlyArray<{guid: string, description: string | null}>,
-    existing: ReadonlyMap<string, FeedItemFingerprint>,
+    existing: ReadonlyMap<string, Pick<FeedItemFingerprint, 'summary_source_hash'>>,
 ): Promise<{tasks: SummarizeFeedItemTask[], stale: string[]}> {
     const tasks: SummarizeFeedItemTask[] = []
     const stale: string[] = []

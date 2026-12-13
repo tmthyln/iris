@@ -62,15 +62,16 @@ export async function searchFeedItems(db: D1Database, query: string, options: Se
 
 export async function getFeeds(db: D1Database) {
     const { results } = await db
+        // Correlated subqueries, each answered from an index, rather than a
+        // join and GROUP BY that read every item (#217). Newest item first;
+        // a feed without items (NULL) last.
         .prepare(`
             SELECT feed.*,
-                   MAX(CASE WHEN feed_item.finished = FALSE THEN 1 ELSE 0 END) AS has_unread,
+                   EXISTS(SELECT 1 FROM feed_item WHERE feed_item.source_feed = feed.guid AND feed_item.finished = FALSE) AS has_unread,
                    EXISTS(SELECT 1 FROM feed_source WHERE referenced_feed = feed.guid AND archive = TRUE) AS has_archives
             FROM feed
-            LEFT JOIN feed_item ON feed_item.source_feed = feed.guid
             WHERE feed.active = TRUE
-            GROUP BY feed.guid
-            ORDER BY MAX(feed_item.date) DESC`)
+            ORDER BY (SELECT MAX(feed_item.date) FROM feed_item WHERE feed_item.source_feed = feed.guid) DESC`)
         .all<RawFeed>()
 
     return results.map(item => new ServerFeed(item))
@@ -222,6 +223,20 @@ export interface FeedItemFingerprint {
     date: Date | null
     content_hash: string | null
     summary_source_hash: string | null
+    /** The stored columns ingest writes that content_hash leaves out, as `unhashedColumns` renders them. */
+    unhashed: string
+}
+
+/**
+ * The item columns ingest writes but `computeFeedItemContentHash` doesn't
+ * cover, rendered for comparison, so a refresh can tell that persisting an
+ * item would change nothing (same hash, same rendering) and skip it.
+ */
+export function unhashedColumns(item: {
+    date: string | null, season: number | null, episode: number | null, enclosure_length: number | null,
+    enclosure_type: string | null, duration_unit: string | null, keywords: string,
+}) {
+    return JSON.stringify([item.date, item.season, item.episode, item.enclosure_length, item.enclosure_type, item.duration_unit, item.keywords])
 }
 
 /**
@@ -328,16 +343,22 @@ export async function getFeedItemFingerprintsByGuids(
     for (let i = 0; i < guids.length; i += CHUNK) {
         const chunk = guids.slice(i, i + CHUNK)
         const placeholders = chunk.map(() => '?').join(',')
+        // `+source_feed` keeps the planner on the primary key: with an index
+        // on source_feed it reads every item of the feed instead (#217).
         const {results} = await db
-            .prepare(`SELECT guid, date, content_hash, summary_source_hash FROM feed_item WHERE source_feed = ? AND guid IN (${placeholders})`)
+            .prepare(`
+                SELECT guid, date, content_hash, summary_source_hash,
+                       season, episode, enclosure_length, enclosure_type, duration_unit, keywords
+                FROM feed_item WHERE +source_feed = ? AND guid IN (${placeholders})`)
             .bind(feedGuid, ...chunk)
-            .all<{guid: string, date: string | null, content_hash: string | null, summary_source_hash: string | null}>()
+            .all<Parameters<typeof unhashedColumns>[0] & {guid: string, content_hash: string | null, summary_source_hash: string | null}>()
 
         for (const row of results) {
             fingerprints.set(row.guid, {
                 date: row.date ? new Date(row.date) : null,
                 content_hash: row.content_hash,
                 summary_source_hash: row.summary_source_hash,
+                unhashed: unhashedColumns(row),
             })
         }
     }
