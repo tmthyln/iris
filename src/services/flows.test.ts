@@ -146,7 +146,7 @@ import {env} from 'cloudflare:workers'
 import {afterEach, beforeEach, vi} from 'vitest'
 import {fetchArchiveSnapshot, planFeedArchives, refreshFeed} from './flows'
 import {sha256Encode} from './utils/files'
-import {ServerFeed, ServerFeedSource} from './models'
+import {ServerFeed, ServerFeedItem, ServerFeedSource} from './models'
 import {
     buildRss,
     countRows,
@@ -547,19 +547,30 @@ describe('refreshFeed', () => {
 
         test('logs an item it could not store with its feed, file and item, and stores the rest', async () => {
             const error = vi.spyOn(console, 'error').mockImplementation(() => {})
-            const body = buildRss({title: 'Feed A', guid: 'feed-a', items: [item(), item({guid: 'untitled', title: 'REMOVE-ME', link: 'https://example.com/untitled'})]})
-                .replace('<title>REMOVE-ME</title>', '')
+            const persist = ServerFeedItem.prototype.persistTo
+            vi.spyOn(ServerFeedItem.prototype, 'persistTo').mockImplementation(function (this: ServerFeedItem, database) {
+                return this.guid === 'broken' ? Promise.reject(new Error('D1_ERROR: D1 DB is overloaded.')) : persist.call(this, database)
+            })
 
-            await refreshWith(new Response(body, {headers: {'content-type': 'application/rss+xml'}}))
+            await refreshWith(rssResponse([item(), item({guid: 'broken', title: 'Broken', link: 'https://example.com/broken'})]))
 
             expect(await row('ep-1')).not.toBeNull()
-            expect(await row('untitled')).toBeNull()
+            expect(await row('broken')).toBeNull()
             const file = await db.prepare('SELECT cached_file FROM feed_file').first<{cached_file: string}>()
             expect(error).toHaveBeenCalledWith(expect.objectContaining({
                 message: 'Failed to store a feed item',
                 feedGuid: 'feed-a', feedUrl: SOURCE_URL, cachedFile: file!.cached_file,
-                itemGuid: 'untitled', itemTitle: null, itemLink: 'https://example.com/untitled',
+                itemGuid: 'broken', itemTitle: 'Broken', itemLink: 'https://example.com/broken',
             }))
+        })
+
+        test('stores an item published without a title under a fallback one', async () => {
+            const body = buildRss({title: 'Feed A', guid: 'feed-a', items: [item({guid: 'untitled', title: 'REMOVE-ME', description: '<p><img src="https://example.com/comic.png"></p>', pubDate: 'Fri, 11 Dec 2026 09:21:39 -0500'})]})
+                .replace('<title>REMOVE-ME</title>', '')
+
+            await refreshWith(new Response(body, {headers: {'content-type': 'application/rss+xml'}}))
+
+            expect(await row('untitled')).toMatchObject({title: 'Post from 11 Dec 2026'})
         })
 
         test('keeps one search row per item, updated in place', async () => {
