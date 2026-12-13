@@ -3,11 +3,13 @@ import {useFeedStore} from "../stores/feeds.ts";
 import {computed, onMounted} from "vue";
 import {useFeedItemStore} from "../stores/feeditems.ts";
 import {useDownloadStore} from "../stores/downloads.ts";
+import {useBookmarksList} from "../composables/useItemLists.ts";
 
 const feedStore = useFeedStore()
 const feedItemStore = useFeedItemStore()
 const downloadStore = useDownloadStore()
-onMounted(() => void feedItemStore.loadBookmarkedItems())
+const bookmarks = useBookmarksList()
+onMounted(() => void bookmarks.load())
 
 const downloadCount = computed(() => Object.keys(downloadStore.downloadedItems).length)
 </script>
@@ -64,21 +66,21 @@ const downloadCount = computed(() => Object.keys(downloadStore.downloadedItems).
       Bookmarked Items
     </p>
 
-    <div v-if="feedItemStore.bookmarkedLoadState === 'loading' && feedItemStore.bookmarkedItems.length === 0">
+    <div v-if="bookmarks.loadState.value === 'loading' && bookmarks.items.value.length === 0">
       Loading bookmarks...
     </div>
-    <div v-else-if="feedItemStore.bookmarkedLoadState === 'error' && feedItemStore.bookmarkedItems.length === 0">
+    <div v-else-if="bookmarks.loadState.value === 'error' && bookmarks.items.value.length === 0">
       Couldn't load your bookmarks.
-      <button class="button is-small" @click="feedItemStore.loadBookmarkedItems()">
+      <button class="button is-small" @click="bookmarks.reload()">
         Retry
       </button>
     </div>
-    <div v-else-if="feedItemStore.bookmarkedLoadState === 'loaded' && feedItemStore.bookmarkedItems.length === 0">
+    <div v-else-if="bookmarks.loadState.value === 'loaded' && bookmarks.items.value.length === 0">
       No bookmarks! Bookmark an item to access them quickly here.
     </div>
     <ul class="menu-list">
       <li
-        v-for="feedItem in feedItemStore.bookmarkedItems"
+        v-for="feedItem in bookmarks.items.value"
         :key="feedItem.guid"
         class="is-inline-flex"
         style="width: 100%"
@@ -97,10 +99,10 @@ const downloadCount = computed(() => Object.keys(downloadStore.downloadedItems).
       </li>
     </ul>
     <button
-      v-if="feedItemStore.bookmarkedHasMore && feedItemStore.bookmarkedItems.length > 0 && feedItemStore.bookmarkedLoadState !== 'error'"
+      v-if="bookmarks.hasMore.value && bookmarks.items.value.length > 0 && bookmarks.loadState.value !== 'error'"
       class="button is-small is-ghost"
-      :class="{'is-loading': feedItemStore.bookmarkedLoadState === 'loading'}"
-      @click="feedItemStore.loadMoreBookmarkedItems()"
+      :class="{'is-loading': bookmarks.loadState.value === 'loading'}"
+      @click="bookmarks.loadMore()"
     >
       Show more bookmarks
     </button>

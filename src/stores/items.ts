@@ -8,15 +8,17 @@
  *   newer (a list fetched before a PATCH landed must not revert it), and the
  *   changes still waiting in the outbox are laid over it, since the server
  *   hasn't seen them.
- * - Pinned items are written through to IndexedDB (`iris-data.items`, with
- *   their content in `iris-data.content`) so they work offline: bookmarked
- *   ones, and those the queue or the downloads pin. Unpinned items live in
- *   memory only for now; once list membership is persisted (step 3), the items
- *   those lists reference will be kept too.
+ * - Items are written through to IndexedDB (`iris-data.items`) as previews.
+ *   Full content (`iris-data.content`) is kept only for pinned items, which
+ *   have to work offline: bookmarked ones, and those the queue or the
+ *   downloads pin. At startup `sweep` deletes the saved items that are
+ *   neither pinned nor in a persisted list (src/queryCache.ts).
  */
 import {defineStore} from 'pinia'
 import {reactive} from 'vue'
+import client from '../client.ts'
 import {CONTENT, ITEMS, req, transact} from '../irisDb.ts'
+import {pendingItemUpdates} from '../outbox.ts'
 import {report} from '../telemetry.ts'
 import type {FeedItem, FeedItemPreview, FeedItemUpdate} from '../types.ts'
 
@@ -36,6 +38,20 @@ interface ContentRecord {
     content: string
 }
 
+// Where earlier versions kept the bookmarked list (previews); moved in once.
+const LEGACY_BOOKMARKS_KEY = 'iris-bookmarked'
+
+function takeLegacyBookmarks(): FeedItemPreview[] {
+    try {
+        const raw = localStorage.getItem(LEGACY_BOOKMARKS_KEY)
+        if (raw === null) return []
+        localStorage.removeItem(LEGACY_BOOKMARKS_KEY)
+        return JSON.parse(raw) as FeedItemPreview[]
+    } catch {
+        return []
+    }
+}
+
 export function toPreview(item: FeedItemPreview | FeedItem): FeedItemPreview {
     const copy: Record<string, unknown> = {...item}
     delete copy.encoded_content
@@ -52,9 +68,6 @@ export const useItemStore = defineStore('items', () => {
     const items = reactive<Record<string, FeedItemPreview>>({})
     const content = reactive<Record<string, string>>({})
     const pins = reactive<Record<string, ExplicitPin[]>>({})
-    // GUIDs with a record on disk, so unpinned items cost no writes.
-    const stored = new Set<string>()
-
     function pinsOf(guid: string): Pin[] {
         const held = items[guid]
         return [...(pins[guid] ?? []), ...(held?.bookmarked ? ['bookmarked' as const] : [])]
@@ -65,36 +78,35 @@ export const useItemStore = defineStore('items', () => {
     }
 
     /**
-     * Write an item's record (and its content, when held) if it is pinned,
-     * or delete them if not. Storage failures are reported, never thrown:
-     * the app works without persistence, only not offline.
+     * Write items' records in one transaction: every held item as a preview;
+     * its full content only while it is pinned (and deleted once it isn't).
+     * Records leave only through `sweep`. Storage failures are reported,
+     * never thrown: the app works without persistence, only not offline.
      */
-    async function persist(guid: string) {
-        const item = items[guid]
-        const pinned = item !== undefined && isPinned(guid)
-        const record: ItemRecord | null = pinned
-                // A plain copy: IndexedDB can't clone Vue's proxies, which an item
+    async function persist(guids: string[]) {
+        const writes = guids.flatMap(guid => {
+            const item = items[guid]
+            if (!item) return []
+            // A plain copy: IndexedDB can't clone Vue's proxies, which an item
             // copied out of a reactive object still holds (its keywords array).
-            ? {guid, item: JSON.parse(JSON.stringify(toPreview(item))) as FeedItemPreview, pins: [...(pins[guid] ?? [])], lastSeenAt: Date.now()}
-            : null
-        if (!record && !stored.has(guid)) return
-        if (record) stored.add(guid)
-        else stored.delete(guid)
-        const body = content[guid]
+            const record: ItemRecord = {guid, item: JSON.parse(JSON.stringify(toPreview(item))) as FeedItemPreview, pins: [...(pins[guid] ?? [])], lastSeenAt: Date.now()}
+            return [{record, pinned: isPinned(guid), body: content[guid]}]
+        })
+        if (writes.length === 0) return
+        // A pinned item has to work offline: fetch its content if it isn't held.
+        for (const {record, pinned, body} of writes) {
+            if (pinned && body === undefined) void ensureContent(record.guid)
+        }
         try {
             await transact([ITEMS, CONTENT], 'readwrite', tx => {
-                const itemStore = tx.objectStore(ITEMS)
-                const contentStore = tx.objectStore(CONTENT)
-                if (record) {
-                    itemStore.put(record)
-                    if (body !== undefined) contentStore.put({guid, content: body} satisfies ContentRecord)
-                } else {
-                    itemStore.delete(guid)
-                    contentStore.delete(guid)
+                for (const {record, pinned, body} of writes) {
+                    tx.objectStore(ITEMS).put(record)
+                    if (!pinned) tx.objectStore(CONTENT).delete(record.guid)
+                    else if (body !== undefined) tx.objectStore(CONTENT).put({guid: record.guid, content: body} satisfies ContentRecord)
                 }
             })
         } catch (error) {
-            report('warn', 'Item store: could not save an item', {error, details: {guid}})
+            report('warn', 'Item store: could not save items', {error, details: {count: writes.length}})
         }
     }
 
@@ -105,13 +117,13 @@ export const useItemStore = defineStore('items', () => {
      * the held previews, in order.
      */
     function upsert(incoming: (FeedItemPreview | FeedItem)[], pending: Record<string, FeedItemUpdate> = {}): FeedItemPreview[] {
-        return incoming.map(item => {
+        const held = incoming.map(item => {
             const guid = item.guid
-            const held = items[guid]
-            const newer = !held || isNewer(item, held)
+            const current = items[guid]
+            const newer = !current || isNewer(item, current)
             if (newer) {
                 const preview = toPreview(item)
-                if (held) Object.assign(held, preview)
+                if (current) Object.assign(current, preview)
                 else items[guid] = preview
             }
             // Older content is still better than none.
@@ -120,9 +132,10 @@ export const useItemStore = defineStore('items', () => {
             }
             const update = pending[guid]
             if (update) Object.assign(items[guid], update)
-            void persist(guid)
             return items[guid]
         })
+        void persist(incoming.map(item => item.guid))
+        return held
     }
 
     /** Apply a local change to the held copy (the outbox sends it). */
@@ -130,7 +143,7 @@ export const useItemStore = defineStore('items', () => {
         const held = items[guid]
         if (!held) return
         Object.assign(held, patch)
-        void persist(guid)
+        void persist([guid])
     }
 
     /** Record the version the server gave an item after a change (`PATCH` answers it). */
@@ -139,7 +152,7 @@ export const useItemStore = defineStore('items', () => {
             const held = items[guid]
             if (held && updatedAt > (held.updated_at ?? '')) {
                 held.updated_at = updatedAt
-                void persist(guid)
+                void persist([guid])
             }
         }
     }
@@ -150,7 +163,33 @@ export const useItemStore = defineStore('items', () => {
         const next = on ? [...current, pin] : current.filter(p => p !== pin)
         if (next.length) pins[guid] = next
         else delete pins[guid]
-        void persist(guid)
+        void persist([guid])
+    }
+
+    const fetchingContent = new Set<string>()
+
+    /**
+     * Make sure a pinned item's content is held: from disk if saved, else
+     * from the API (and so saved). Offline it stays missing until the next
+     * startup tries again. Never rejects.
+     */
+    async function ensureContent(guid: string) {
+        if (content[guid] !== undefined || fetchingContent.has(guid)) return
+        fetchingContent.add(guid)
+        try {
+            const stored = await transact(CONTENT, 'readonly', tx => req(tx.objectStore(CONTENT).get(guid) as IDBRequest<ContentRecord | undefined>))
+                .catch(() => undefined)
+            if (stored) {
+                content[guid] = stored.content
+                return
+            }
+            const result = await client.getFeedItem(guid)
+            if (result.ok && isPinned(guid)) upsert([result.data], await pendingItemUpdates())
+        } catch (error) {
+            report('warn', 'Item store: could not fetch a pinned item\'s content', {error, details: {guid}})
+        } finally {
+            fetchingContent.delete(guid)
+        }
     }
 
     /** The item with its full content, when both are held (in memory, or on disk for a pinned item). */
@@ -170,39 +209,57 @@ export const useItemStore = defineStore('items', () => {
     }
 
     /**
-     * Restore the pinned items saved by earlier sessions, and delete records
-     * no longer pinned. Run before the app mounts; never rejects.
+     * Restore the items saved by earlier sessions (previews; content is read
+     * on demand), and move in bookmarks an earlier version kept in
+     * localStorage. Run before the app mounts; never rejects.
      */
     async function hydrate() {
         try {
             const records = await transact(ITEMS, 'readonly', tx => req(tx.objectStore(ITEMS).getAll() as IDBRequest<ItemRecord[]>))
-            const stale: string[] = []
             for (const record of records) {
-                const pinned = record.pins.length > 0 || record.item.bookmarked
-                if (!pinned) {
-                    stale.push(record.guid)
-                    continue
-                }
                 const held = items[record.guid]
                 if (!held || isNewer(record.item, held)) {
                     if (held) Object.assign(held, record.item)
                     else items[record.guid] = record.item
                 }
                 if (record.pins.length) pins[record.guid] = [...record.pins]
-                stored.add(record.guid)
-            }
-            if (stale.length) {
-                await transact([ITEMS, CONTENT], 'readwrite', tx => {
-                    for (const guid of stale) {
-                        tx.objectStore(ITEMS).delete(guid)
-                        tx.objectStore(CONTENT).delete(guid)
-                    }
-                })
             }
         } catch (error) {
             report('warn', 'Item store: could not restore saved items', {error})
         }
+        const legacy = takeLegacyBookmarks()
+        if (legacy.length) upsert(legacy)
     }
 
-    return {items, content, pins, pinsOf, isPinned, upsert, apply, setVersions, setPin, getFull, hydrate}
+    /**
+     * Delete the saved items that are neither pinned nor in `referenced` (the
+     * GUIDs of the persisted lists' pages), with their content. Run at
+     * startup once both the items and the query cache are restored: storage
+     * follows what the lists show, and an item that has left every list is
+     * still fetched normally when online.
+     */
+    async function sweep(referenced: Set<string>) {
+        let missingContent: string[] = []
+        try {
+            missingContent = await transact([ITEMS, CONTENT], 'readwrite', async tx => {
+                const records = await req(tx.objectStore(ITEMS).getAll() as IDBRequest<ItemRecord[]>)
+                const withContent = new Set(await req(tx.objectStore(CONTENT).getAllKeys()))
+                const missing: string[] = []
+                for (const record of records) {
+                    const pinned = record.pins.length > 0 || record.item.bookmarked
+                    if (pinned && !withContent.has(record.guid)) missing.push(record.guid)
+                    if (pinned || referenced.has(record.guid)) continue
+                    tx.objectStore(ITEMS).delete(record.guid)
+                    tx.objectStore(CONTENT).delete(record.guid)
+                }
+                return missing
+            })
+        } catch (error) {
+            report('warn', 'Item store: could not clear old items', {error})
+        }
+        // Pinned while offline (or before content was kept): fetch it now.
+        for (const guid of missingContent) void ensureContent(guid)
+    }
+
+    return {items, content, pins, pinsOf, isPinned, upsert, apply, setVersions, setPin, getFull, hydrate, sweep}
 })

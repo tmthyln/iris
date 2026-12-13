@@ -1,8 +1,9 @@
 import {createPinia, setActivePinia} from 'pinia'
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
+import client from '../client.ts'
 import {CONTENT, ITEMS, transact} from '../irisDb.ts'
-import {flushPromises, makeFullItem, makeItem, ok, okPage, okPatch, stubClient} from '../testing/helpers.ts'
-import {useFeedItemStore} from './feeditems.ts'
+import {flushPromises, makeFullItem, makeItem, ok, okPatch, stubClient} from '../testing/helpers.ts'
+import {adopt, useFeedItemStore} from './feeditems.ts'
 import {toPreview, useItemStore} from './items.ts'
 
 const V1 = '2026-01-01T00:00:00.000Z'
@@ -91,25 +92,24 @@ describe('versions', () => {
         expect(store.items.a).toMatchObject({bookmarked: true, updated_at: V2})
 
         // The server read the row before the PATCH: the old version.
-        stubClient('getFeedItems', okPage([item]))
-        await feedItemStore.reloadRecentItems()
+        await adopt([item])
         expect(store.items.a.bookmarked).toBe(true)
     })
 })
 
 describe('persistence', () => {
-    it('saves bookmarked items with their content, and nothing else', async () => {
+    it('saves every item as a preview, and full content only for pinned ones', async () => {
         const store = useItemStore()
         store.upsert([
             makeFullItem({guid: 'marked', bookmarked: true, encoded_content: 'kept'}),
             makeFullItem({guid: 'plain', bookmarked: false}),
         ])
         await flushPromises()
-        expect(await storedGuids(ITEMS)).toEqual(['marked'])
+        expect(await storedGuids(ITEMS)).toEqual(['marked', 'plain'])
         expect(await storedGuids(CONTENT)).toEqual(['marked'])
     })
 
-    it('deletes an item that loses its last pin', async () => {
+    it('drops the content of an item that loses its last pin, keeping its preview', async () => {
         const store = useItemStore()
         store.upsert([makeFullItem({guid: 'a', bookmarked: true})])
         store.setPin('a', 'queued', true)
@@ -117,12 +117,12 @@ describe('persistence', () => {
 
         store.apply('a', {bookmarked: false})
         await flushPromises()
-        expect(await storedGuids(ITEMS)).toEqual(['a'])   // still queued
+        expect(await storedGuids(CONTENT)).toEqual(['a'])   // still queued
         expect(store.pinsOf('a')).toEqual(['queued'])
 
         store.setPin('a', 'queued', false)
         await flushPromises()
-        expect(await storedGuids(ITEMS)).toEqual([])
+        expect(await storedGuids(ITEMS)).toEqual(['a'])
         expect(await storedGuids(CONTENT)).toEqual([])
     })
 
@@ -143,17 +143,57 @@ describe('persistence', () => {
         expect((await next.getFull('a'))?.encoded_content).toBe('offline body')
     })
 
-    it('deletes records no longer pinned when restoring', async () => {
-        const item = toPreview(makeFullItem({guid: 'stale', bookmarked: false}))
+    it('sweeps away saved items neither pinned nor in a persisted list', async () => {
+        const record = (guid: string, overrides = {}) => ({guid, item: toPreview(makeFullItem({guid, bookmarked: false, ...overrides})), pins: [], lastSeenAt: 0})
         await transact([ITEMS, CONTENT], 'readwrite', tx => {
-            tx.objectStore(ITEMS).put({guid: 'stale', item, pins: [], lastSeenAt: 0})
+            tx.objectStore(ITEMS).put(record('stale'))
+            tx.objectStore(ITEMS).put(record('listed'))
+            tx.objectStore(ITEMS).put(record('marked', {bookmarked: true}))
+            tx.objectStore(ITEMS).put({...record('queued'), pins: ['queued']})
             tx.objectStore(CONTENT).put({guid: 'stale', content: 'x'})
         })
         const store = useItemStore()
         await store.hydrate()
-        expect(store.items.stale).toBeUndefined()
-        expect(await storedGuids(ITEMS)).toEqual([])
+        expect(Object.keys(store.items).sort()).toEqual(['listed', 'marked', 'queued', 'stale'])
+
+        await store.sweep(new Set(['listed']))
+        expect(await storedGuids(ITEMS)).toEqual(['listed', 'marked', 'queued'])
         expect(await storedGuids(CONTENT)).toEqual([])
+    })
+
+    it('fetches and saves the content of an item pinned without it', async () => {
+        const store = useItemStore()
+        store.upsert([makeItem({guid: 'a'})])   // a preview, as a restored list holds
+        stubClient('getFeedItem', ok(makeFullItem({guid: 'a', encoded_content: 'fetched body'})))
+
+        store.apply('a', {bookmarked: true})
+        await flushPromises()
+        expect(vi.mocked(client.getFeedItem)).toHaveBeenCalledExactlyOnceWith('a')
+        expect(await storedGuids(CONTENT)).toEqual(['a'])
+        expect((await store.getFull('a'))?.encoded_content).toBe('fetched body')
+    })
+
+    it('fetches at startup the content a pinned item is still missing (pinned offline)', async () => {
+        await transact(ITEMS, 'readwrite', tx => {
+            tx.objectStore(ITEMS).put({guid: 'a', item: toPreview(makeFullItem({guid: 'a', bookmarked: true})), pins: [], lastSeenAt: 0})
+        })
+        stubClient('getFeedItem', ok(makeFullItem({guid: 'a', bookmarked: true, encoded_content: 'late body'})))
+        const store = useItemStore()
+        await store.hydrate()
+        await store.sweep(new Set())
+        await flushPromises()
+        expect((await store.getFull('a'))?.encoded_content).toBe('late body')
+    })
+
+    it('moves in the bookmarks an earlier version kept in localStorage', async () => {
+        const saved = makeItem({guid: 'old-bookmark', bookmarked: true})
+        localStorage.setItem('iris-bookmarked', JSON.stringify([saved]))
+        const store = useItemStore()
+        await store.hydrate()
+        expect(store.items['old-bookmark']).toMatchObject({bookmarked: true})
+        expect(localStorage.getItem('iris-bookmarked')).toBeNull()
+        await flushPromises()
+        expect(await storedGuids(ITEMS)).toEqual(['old-bookmark'])
     })
 
     it('works in memory where IndexedDB is unavailable', async () => {

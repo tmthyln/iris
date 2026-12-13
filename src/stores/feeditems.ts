@@ -1,26 +1,11 @@
 import {defineStore} from "pinia";
-import type {AdjacentFeedItems, FeedItem, FeedItemPreview, FeedItemUpdate, LoadingState} from "../types.ts";
+import type {AdjacentFeedItems, FeedItem, FeedItemPreview, FeedItemUpdate} from "../types.ts";
 import client from '../client'
 import {flushOutbox, pendingItemUpdates, putItemUpdate} from '../outbox.ts'
 import {prefetchImagesFromHtml} from "../htmlproc.ts";
 import {useDownloadStore} from "./downloads.ts";
-import {toPreview, useItemStore} from "./items.ts";
-
-// The bookmarked list as last seen here, so the side panel can show it
-// offline. Without each item's full content, which can run to tens of
-// kilobytes per post (localStorage holds about 5 MB, shared with the queue).
-const BOOKMARKED_KEY = 'iris-bookmarked'
-
-const PAGE_SIZE = 20
-
-function loadSavedBookmarks(): FeedItemPreview[] {
-    try {
-        const raw = localStorage.getItem(BOOKMARKED_KEY)
-        return raw ? JSON.parse(raw) as FeedItemPreview[] : []
-    } catch {
-        return []
-    }
-}
+import {useItemStore} from "./items.ts";
+import {addToBookmarksList} from "../composables/useItemLists.ts";
 
 /**
  * Which items each list shows, applied to the items as they are now: a list
@@ -38,7 +23,7 @@ export const listFilters = {
  * Merge items from the server into the item store, under the changes the
  * server hasn't seen yet, and return their GUIDs in order.
  */
-async function adopt(items: (FeedItemPreview | FeedItem)[]): Promise<string[]> {
+export async function adopt(items: (FeedItemPreview | FeedItem)[]): Promise<string[]> {
     const pending = await pendingItemUpdates()
     return useItemStore().upsert(items, pending).map(item => item.guid)
 }
@@ -51,36 +36,7 @@ export const useFeedItemStore = defineStore('feeditems', {
         inflightFull: {} as Record<string, Promise<FeedItem | null> | undefined>,
         inflightAdjacent: {} as Record<string, Promise<AdjacentFeedItems | null> | undefined>,
 
-        bookmarked: [] as string[],
-        bookmarkedLoadState: 'unloaded' as LoadingState,
-        bookmarkedHasMore: true,
-        /** Where the next page of bookmarks starts (see client.getFeedItems). */
-        bookmarkedCursor: null as string | null,
-        /** The list on screen is the service worker's offline copy. */
-        bookmarkedFromCache: false,
-
-        recent: [] as string[],
-        recentLoadState: 'unloaded' as LoadingState,
-        recentLoadedAt: null as number | null,
-        recentHasMore: true,
-        recentCursor: null as string | null,
-        /** The list on screen is the service worker's offline copy. */
-        recentFromCache: false,
     }),
-    getters: {
-        bookmarkedItems(state): FeedItemPreview[] {
-            const {items} = useItemStore()
-            return state.bookmarked
-                .map(guid => items[guid])
-                .filter(item => item !== undefined && listFilters.bookmarked(item))
-        },
-        recentItems(state): FeedItemPreview[] {
-            const {items} = useItemStore()
-            return state.recent
-                .map(guid => items[guid])
-                .filter(item => item !== undefined && listFilters.recent(item))
-        },
-    },
     actions: {
         /**
          * The item with its full content: from the API the first time this
@@ -134,29 +90,16 @@ export const useFeedItemStore = defineStore('feeditems', {
             void this.loadAdjacent(guid)
         },
         async bookmarkItem(feedItem: FeedItemPreview) {
-            if (await this.applyUpdate(feedItem, {bookmarked: true}) && !this.bookmarked.includes(feedItem.guid)) {
-                // The list shows items from the item store.
+            if (await this.applyUpdate(feedItem, {bookmarked: true})) {
+                // The bookmarks list shows items from the item store.
                 const itemStore = useItemStore()
                 if (!itemStore.items[feedItem.guid]) itemStore.upsert([feedItem])
-                this.bookmarked.push(feedItem.guid)
-                this.saveBookmarks()
+                addToBookmarksList(feedItem.guid)
             }
         },
         async unbookmarkItem(feedItem: FeedItemPreview) {
-            if (await this.applyUpdate(feedItem, {bookmarked: false})) {
-                const index = this.bookmarked.indexOf(feedItem.guid)
-                if (index >= 0) {
-                    this.bookmarked.splice(index, 1)
-                    this.saveBookmarks()
-                }
-            }
-        },
-        saveBookmarks() {
-            try {
-                localStorage.setItem(BOOKMARKED_KEY, JSON.stringify(this.bookmarkedItems.map(toPreview)))
-            } catch {
-                // Ignore storage errors (quota): the list still works online.
-            }
+            // Leaves the bookmarks list through listFilters.
+            await this.applyUpdate(feedItem, {bookmarked: false})
         },
         async markItemAsComplete(feedItem: FeedItemPreview, progress: number | null = null) {
             const effectiveProgress = progress ? Math.min(1, progress) : null
@@ -216,132 +159,6 @@ export const useFeedItemStore = defineStore('feeditems', {
             const result = await flushOutbox()
             useItemStore().setVersions(result.versions)
             return result.done
-        },
-        async loadBookmarkedItems() {
-            if (this.bookmarkedLoadState === 'loading') return
-            // An offline copy is replaced once the API answers.
-            if (this.bookmarkedLoadState === 'loaded' && !this.bookmarkedFromCache) return
-
-            this.bookmarkedLoadState = 'loading'
-
-            // Show the saved list while the request is out, and keep it if the
-            // request fails (offline).
-            if (this.bookmarked.length === 0) {
-                const itemStore = useItemStore()
-                for (const item of loadSavedBookmarks()) {
-                    if (!itemStore.items[item.guid]) itemStore.upsert([item])
-                    this.bookmarked.push(item.guid)
-                }
-            }
-
-            // Bookmarks made or removed offline change what belongs in the list.
-            await this.flushPendingUpdates()
-            const result = await client.getFeedItems({bookmarked: true, limit: PAGE_SIZE})
-            const guids = result.ok ? await adopt(result.data.items) : null
-            if (guids) {
-                this.bookmarkedFromCache = result.ok && !!result.fromCache
-                this.bookmarked.length = 0
-                this.bookmarked.push(...guids)
-
-                this.bookmarkedCursor = result.ok ? result.data.nextCursor : null
-                this.bookmarkedHasMore = this.bookmarkedCursor !== null
-                this.bookmarkedLoadState = 'loaded'
-                this.saveBookmarks()
-            } else {
-                this.bookmarkedLoadState = 'error'
-            }
-        },
-        async loadMoreBookmarkedItems() {
-            if (this.bookmarkedLoadState !== 'loaded' || !this.bookmarkedHasMore) {
-                return
-            }
-
-            this.bookmarkedLoadState = 'loading'
-
-            // The page after the last item of the previous one, whatever
-            // was bookmarked or unbookmarked since.
-            const result = await client.getFeedItems({bookmarked: true, limit: PAGE_SIZE, cursor: this.bookmarkedCursor})
-            const guids = result.ok ? await adopt(result.data.items) : null
-
-            if (guids) {
-                this.bookmarked.push(...guids.filter(guid => !this.bookmarked.includes(guid)))
-                this.bookmarkedCursor = result.ok ? result.data.nextCursor : null
-                this.bookmarkedHasMore = this.bookmarkedCursor !== null
-                this.saveBookmarks()
-            }
-            // A failed page keeps the list as it was; the button stays to retry.
-            this.bookmarkedLoadState = 'loaded'
-        },
-        async loadRecentUnreadItems() {
-            if (this.recentLoadState !== 'unloaded') {
-                return
-            }
-            await this.reloadRecentItems()
-        },
-        /** (Re)load the first page of recent items, replacing the list. */
-        async reloadRecentItems() {
-            if (this.recentLoadState === 'loading') {
-                return
-            }
-
-            this.recentLoadState = 'loading'
-
-            // Items finished offline leave the list.
-            await this.flushPendingUpdates()
-            const result = await client.getFeedItems({limit: PAGE_SIZE})
-            // Offline, the server's copy (the service worker's) may still
-            // list items finished here since.
-            const guids = result.ok ? await adopt(result.data.items) : null
-
-            if (guids) {
-                this.recentFromCache = result.ok && !!result.fromCache
-                this.recent.length = 0
-                this.recent.push(...guids)
-
-                this.recentCursor = result.ok ? result.data.nextCursor : null
-                this.recentHasMore = this.recentCursor !== null
-                this.recentLoadState = 'loaded'
-                // An offline copy counts as stale, to be replaced on resume
-                // or reconnect.
-                this.recentLoadedAt = this.recentFromCache ? null : Date.now()
-            } else {
-                // Keep whatever was on screen; the state records the failure.
-                this.recentLoadState = 'error'
-            }
-        },
-        /**
-         * Reload the recent list when the last attempt failed or the data is
-         * older than maxAgeMs — used when the (PWA) app is resumed from the
-         * background or comes back online.
-         */
-        async refreshRecentIfStale(maxAgeMs: number) {
-            if (this.recentLoadState === 'loading') return
-            const fresh = this.recentLoadState === 'loaded'
-                && this.recentLoadedAt !== null
-                && Date.now() - this.recentLoadedAt < maxAgeMs
-            if (!fresh) await this.reloadRecentItems()
-        },
-        async loadMoreRecentItems() {
-            if (this.recentLoadState !== 'loaded' || !this.recentHasMore) {
-                return
-            }
-
-            this.recentLoadState = 'loading'
-
-            // The page after the last item of the previous one: items
-            // finished or added since don't shift it.
-            const result = await client.getFeedItems({limit: PAGE_SIZE, cursor: this.recentCursor})
-            const guids = result.ok ? await adopt(result.data.items) : null
-
-            if (guids) {
-                this.recent.push(...guids.filter(guid => !this.recent.includes(guid)))
-
-                this.recentCursor = result.ok ? result.data.nextCursor : null
-                this.recentHasMore = this.recentCursor !== null
-                this.recentLoadState = 'loaded'
-            } else {
-                this.recentLoadState = 'loaded'
-            }
         },
     },
 })

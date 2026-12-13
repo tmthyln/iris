@@ -474,7 +474,7 @@ Each step ships on its own and leaves the app working.
    existing store APIs (`feeditems.ts` delegates to them). Re-login stops
    interrupting playback here.
 3. **(Done)** **Pinia Colada + persister**; migrate `['feeds']`. (Colada 2.0.3, the version vue-router 5.7 expects; the persister writes to `iris-data.cache`.)
-4. **Home and bookmarks** onto the new lists (the `unread` stream, `['bookmarks']`); delete
+4. **(Done)** **Home and bookmarks** onto the new lists (the `unread` stream, `['bookmarks']`); delete
    `recent`/`bookmarked` paging code and `iris-bookmarked`.
 5. **SubscriptionView, item page, adjacent, search** onto queries; delete
    ItemView's three-way offline fallback.

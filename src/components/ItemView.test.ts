@@ -1,9 +1,8 @@
-import {createPinia} from 'pinia'
+import {createPinia, setActivePinia} from 'pinia'
 import {afterEach, describe, expect, it, vi} from 'vitest'
 import client from '../client.ts'
 import {pendingItemUpdates} from '../outbox.ts'
 import {useDownloadStore} from '../stores/downloads.ts'
-import {useFeedItemStore} from '../stores/feeditems.ts'
 import {flushPromises, err, makeFeed, makeFullItem, makeItem, ok, stubClient, mountApp, okPatch} from '../testing/helpers.ts'
 import ItemView from './ItemView.vue'
 import {useItemStore} from '../stores/items.ts'
@@ -100,18 +99,16 @@ describe('auto-completion of blog posts', () => {
         expect(vi.mocked(client.modifyFeedItem)).toHaveBeenCalledExactlyOnceWith(item.guid, {finished: true})
     })
 
-    it('takes the opened post off the unread list at once', async () => {
+    it('marks the opened post read in the item store at once, so it leaves the unread list', async () => {
         const {item} = setup({feedOverrides: {type: 'blog'}})
         stubClient('modifyFeedItem', okPatch())
         const pinia = createPinia()
-        const store = useFeedItemStore(pinia)
-        useItemStore().upsert([makeItem({guid: item.guid, source_feed: item.source_feed})])
-        store.recent.push(item.guid)
-        expect(store.recentItems).toHaveLength(1)
+        setActivePinia(pinia)
+        useItemStore(pinia).upsert([makeItem({guid: item.guid, source_feed: item.source_feed})])
 
         await mountApp(ItemView, {props: {guid: item.guid}}, {pinia})
         await flushPromises()
-        expect(store.recentItems).toEqual([])
+        expect(useItemStore(pinia).items[item.guid].finished).toBe(true)
     })
 
     it('keeps the read mark to send later when the API cannot be reached', async () => {

@@ -6,6 +6,7 @@ import {installErrorReporting} from './telemetry'
 import {useItemStore} from './stores/items.ts'
 import {announceRenewal, listenForRenewal} from './session.ts'
 import {installQueryCache, queryCacheReady} from './queryCache.ts'
+import {listedGuids} from './composables/useItemLists.ts'
 
 import './assets/styles.scss'
 
@@ -40,4 +41,10 @@ installQueryCache(app)
 // Saved items and the persisted query cache are restored before the first
 // render, so the pages that show them offline have them at once. Small
 // IndexedDB reads; neither rejects.
-void Promise.all([useItemStore(pinia).hydrate(), queryCacheReady()]).finally(() => app.mount('#app'))
+// Then the saved items no persisted list references any more, and that
+// aren't pinned, are deleted (in the background).
+const itemStore = useItemStore(pinia)
+void Promise.all([itemStore.hydrate(), queryCacheReady()]).finally(() => {
+    app.mount('#app')
+    void itemStore.sweep(listedGuids())
+})

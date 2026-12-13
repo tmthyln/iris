@@ -1,19 +1,25 @@
+import {PiniaColada} from '@pinia/colada'
 import {mount} from '@vue/test-utils'
-import {createPinia, setActivePinia} from 'pinia'
+import type {Pinia} from 'pinia'
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
 import {defineComponent, h} from 'vue'
 import client from '../client.ts'
+import {queryDefaults} from '../queryCache.ts'
 import {useFeedItemStore} from '../stores/feeditems.ts'
 import {useFeedStore} from '../stores/feeds.ts'
 import {useQueueStore} from '../stores/queue.ts'
-import {flushPromises, makeFeed, makeFullItem, makeItem, ok, okPage, stubClient, okPatch} from '../testing/helpers.ts'
+import {createTestPinia, flushPromises, makeFeed, makeFullItem, makeItem, ok, okPage, stubClient, okPatch} from '../testing/helpers.ts'
+import {useBookmarksList, useUnreadList} from './useItemLists.ts'
 import {useResumeRefresh} from './useResumeRefresh.ts'
+
+let pinia: Pinia
+let lists: {unread: ReturnType<typeof useUnreadList>, bookmarks: ReturnType<typeof useBookmarksList>} | null = null
 
 let visibility: DocumentVisibilityState = 'visible'
 let harness: ReturnType<typeof mount> | null = null
 
 beforeEach(() => {
-    setActivePinia(createPinia())
+    pinia = createTestPinia()
     localStorage.clear()
     visibility = 'visible'
     Object.defineProperty(document, 'visibilityState', {configurable: true, get: () => visibility})
@@ -22,18 +28,24 @@ afterEach(() => {
     // Unmount so this test's listeners don't fire again in later tests.
     harness?.unmount()
     harness = null
+    lists = null
     vi.restoreAllMocks()
     Reflect.deleteProperty(navigator, 'onLine')
 })
 
+/** The app's shell: the resume handling, and the home page's and side panel's lists. */
 function mountResumeRefresh() {
     harness = mount(defineComponent({
         setup() {
             useResumeRefresh()
+            lists = {unread: useUnreadList(), bookmarks: useBookmarksList()}
             return () => h('div')
         },
-    }))
+    }), {global: {plugins: [pinia, [PiniaColada, {queryOptions: queryDefaults}]]}})
 }
+
+const listCalls = (bookmarked: boolean) =>
+    vi.mocked(client.getFeedItems).mock.calls.filter(([options]) => !!options?.bookmarked === bookmarked).length
 
 async function backgroundAndResume() {
     visibility = 'hidden'
@@ -63,13 +75,12 @@ describe('on resume (hidden → visible)', () => {
         stubClient('getFeedItems', {ok: false, status: null, error: 'Network unavailable'})
         stubClient('getQueue', {ok: false, status: null, error: 'Network unavailable'})
         const feedStore = useFeedStore()
-        const feedItemStore = useFeedItemStore()
         const queueStore = useQueueStore()
         await feedStore.loadFeeds()
-        await feedItemStore.loadRecentUnreadItems()
-        await feedItemStore.loadBookmarkedItems()
         await queueStore.loadQueue()
         mountResumeRefresh()
+        await flushPromises()
+        expect(lists!.unread.loadState.value).toBe('error')
 
         // Connectivity is back by the time the app is resumed.
         stubClient('getFeeds', ok([makeFeed()]))
@@ -79,8 +90,8 @@ describe('on resume (hidden → visible)', () => {
 
         expect(feedStore.feedsLoadState).toBe('loaded')
         expect(feedStore.feeds).toHaveLength(1)
-        expect(feedItemStore.recentLoadState).toBe('loaded')
-        expect(feedItemStore.bookmarkedLoadState).toBe('loaded')
+        expect(lists!.unread.loadState.value).toBe('loaded')
+        expect(lists!.bookmarks.loadState.value).toBe('loaded')
         expect(queueStore.loadState).toBe('loaded')
     })
 
@@ -89,16 +100,16 @@ describe('on resume (hidden → visible)', () => {
         stubClient('getFeedItems', okPage([makeFullItem()]))
         stubClient('getQueue', ok([makeItem()]))
         const feedStore = useFeedStore()
-        const feedItemStore = useFeedItemStore()
         const queueStore = useQueueStore()
         await feedStore.loadFeeds()
-        await feedItemStore.loadRecentUnreadItems()
         await queueStore.loadQueue()
         mountResumeRefresh()
+        await flushPromises()
 
         await backgroundAndResume()
         expect(vi.mocked(client.getFeeds)).toHaveBeenCalledOnce()
-        expect(vi.mocked(client.getFeedItems)).toHaveBeenCalledOnce()
+        expect(listCalls(false)).toBe(1)
+        expect(listCalls(true)).toBe(1)
         expect(vi.mocked(client.getQueue)).toHaveBeenCalledOnce()
     })
 
@@ -107,15 +118,18 @@ describe('on resume (hidden → visible)', () => {
         stubClient('getFeeds', ok([makeFeed()]))
         stubClient('getFeedItems', okPage([makeFullItem()]))
         const feedStore = useFeedStore()
-        const feedItemStore = useFeedItemStore()
         await feedStore.loadFeeds()
-        await feedItemStore.loadRecentUnreadItems()
         mountResumeRefresh()
+        await flushPromises()
 
-        vi.setSystemTime(Date.now() + 6 * 60_000)   // resumed six minutes later
+        // Resumed six minutes later, with news. (By content, not call counts:
+        // earlier tests' feed stores still listen for focus.)
+        const fresh = makeFeed({title: 'Fresh'})
+        stubClient('getFeeds', ok([fresh]))
+        vi.setSystemTime(Date.now() + 6 * 60_000)
         await backgroundAndResume()
-        expect(vi.mocked(client.getFeeds)).toHaveBeenCalledTimes(2)
-        expect(vi.mocked(client.getFeedItems)).toHaveBeenCalledTimes(2)
+        expect(feedStore.feeds).toEqual([fresh])
+        expect(listCalls(false)).toBe(2)   // the first load, and the refetch
         vi.useRealTimers()
     })
 })

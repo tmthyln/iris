@@ -1,10 +1,12 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
 import client from '../client.ts'
-import {useFeedItemStore} from '../stores/feeditems.ts'
 import {useFeedStore} from '../stores/feeds.ts'
 import {useDownloadStore} from '../stores/downloads.ts'
-import {flushPromises, err, makeFeed, makeFullItem, makeItem, ok, okPage, stubClient, stubClientPending, mountApp, okPatch} from '../testing/helpers.ts'
+import {createTestPinia, flushPromises, err, makeFeed, makeFullItem, makeItem, ok, okPage, stubClient, stubClientPending, mountApp, okPatch} from '../testing/helpers.ts'
 import SidePanel from './SidePanel.vue'
+import {useQueryCache} from '@pinia/colada'
+import {BOOKMARKS_KEY} from '../composables/useItemLists.ts'
+import {useItemStore} from '../stores/items.ts'
 
 beforeEach(() => localStorage.clear())
 afterEach(() => vi.restoreAllMocks())
@@ -138,16 +140,22 @@ describe('bookmarks', () => {
         await wrapper.find('span[title="Unbookmark this item"]').trigger('click')
         await flushPromises()
         expect(vi.mocked(client.modifyFeedItem)).toHaveBeenCalledExactlyOnceWith(item.guid, {bookmarked: false})
-        expect(useFeedItemStore().bookmarkedItems).toEqual([])
+        expect(wrapper.text()).not.toContain(item.title)
     })
 })
 
 describe('bookmarks offline', () => {
-    it('shows the saved list, without the error or "Show more"', async () => {
+    it('shows the list restored from the last session, without the error or "Show more"', async () => {
+        const pinia = createTestPinia()
         const saved = Array.from({length: 20}, () => makeItem({bookmarked: true}))
-        localStorage.setItem('iris-bookmarked', JSON.stringify(saved))
-        const {wrapper} = await mountPanel({bookmarked: err(null, 'Network unavailable')})
+        useItemStore().upsert(saved)
+        useQueryCache().setQueryData(BOOKMARKS_KEY, {pages: [{guids: saved.map(i => i.guid), nextCursor: 'more', fromCache: false}], pageParams: [null]})
+        useQueryCache().get(BOOKMARKS_KEY)!.when = 0   // restored, and stale: it refetches
+        stubClient('getFeedItems', err(null, 'Network unavailable'))
+        const {wrapper} = await mountApp(SidePanel, {}, {pinia})
+        await flushPromises()
 
+        expect(vi.mocked(client.getFeedItems)).toHaveBeenCalled()
         expect(wrapper.text()).toContain(saved[0].title)
         expect(wrapper.text()).not.toContain("Couldn't load your bookmarks.")
         expect(wrapper.text()).not.toContain('Show more bookmarks')

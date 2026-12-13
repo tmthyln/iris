@@ -1,6 +1,5 @@
 import {afterEach, describe, expect, it, vi} from 'vitest'
 import client from '../client.ts'
-import {useFeedItemStore} from '../stores/feeditems.ts'
 import {useFeedStore} from '../stores/feeds.ts'
 import {flushPromises, err, makeFeed, makeFullItem, ok, okPage, stubClient, mountApp} from '../testing/helpers.ts'
 import HomePage from './HomePage.vue'
@@ -55,7 +54,6 @@ describe('recent unread items', () => {
 
     it('celebrates inbox zero', async () => {
         const {wrapper} = await mountHome([])
-        expect(useFeedItemStore().recentLoadState).toBe('loaded')
         expect(wrapper.text()).toContain('Yay, inbox zero!')
     })
 

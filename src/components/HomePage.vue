@@ -4,18 +4,18 @@ import {nextTick, onMounted, ref} from "vue";
 import {useIntersectionObserver, useTitle} from "@vueuse/core";
 import ItemPreview from "./ItemPreview.vue";
 import {useFeedStore} from "../stores/feeds.ts";
-import {useFeedItemStore} from "../stores/feeditems.ts";
+import {useUnreadList} from "../composables/useItemLists.ts";
 import client from "../client.ts";
 
 const feedStore = useFeedStore()
-const feedItemStore = useFeedItemStore()
-onMounted(() => void feedItemStore.loadRecentUnreadItems())
+const unread = useUnreadList()
+onMounted(() => void unread.load())
 useTitle('Iris')
 
 const loadMoreSentinel = ref<HTMLElement>()
 useIntersectionObserver(loadMoreSentinel, ([entry]) => {
     if (entry.isIntersecting) {
-        void feedItemStore.loadMoreRecentItems()
+        void unread.loadMore()
     }
 })
 
@@ -117,31 +117,31 @@ async function importOpml(event: Event) {
       <h2 class="title is-2">
         Recent Unread Items
       </h2>
-      <p v-if="feedItemStore.recentFromCache" class="notification is-warning is-light py-2 px-4 mb-5">
+      <p v-if="unread.fromCache.value" class="notification is-warning is-light py-2 px-4 mb-5">
         Couldn't reach the server, so these are the items saved when Iris was last online. They may be out of date.
       </p>
 
       <div>
         <ItemPreview
-          v-for="feedItem in feedItemStore.recentItems"
+          v-for="feedItem in unread.items.value"
           :key="feedItem.guid"
           :feed-item="feedItem"
           class="mb-6"
         />
-        <div v-if="feedItemStore.recentLoadState === 'loading' && feedItemStore.recentItems.length === 0">
+        <div v-if="unread.loadState.value === 'loading' && unread.items.value.length === 0">
           Loading items...
         </div>
-        <div v-else-if="feedItemStore.recentLoadState === 'error' && feedItemStore.recentItems.length === 0">
+        <div v-else-if="unread.loadState.value === 'error' && unread.items.value.length === 0">
           Couldn't load your items.
-          <button class="button is-small" @click="feedItemStore.reloadRecentItems()">
+          <button class="button is-small" @click="unread.reload()">
             Retry
           </button>
         </div>
-        <div v-else-if="feedItemStore.recentItems.length === 0 && feedItemStore.recentLoadState === 'loaded'">
+        <div v-else-if="unread.items.value.length === 0 && unread.loadState.value === 'loaded'">
           You don't have any unread items from any feeds. Yay, inbox zero!
         </div>
-        <div v-if="feedItemStore.recentHasMore" ref="loadMoreSentinel" class="has-text-centered py-4">
-          <span v-if="feedItemStore.recentLoadState === 'loading'" class="has-text-grey">Loading...</span>
+        <div v-if="unread.hasMore.value" ref="loadMoreSentinel" class="has-text-centered py-4">
+          <span v-if="unread.loadState.value === 'loading'" class="has-text-grey">Loading...</span>
         </div>
       </div>
     </section>
