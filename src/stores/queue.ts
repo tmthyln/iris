@@ -4,6 +4,7 @@ import client from "../client.ts";
 import {CACHE, req, transact} from "../irisDb.ts";
 import {flushOutbox, hasPendingQueueChanges, putQueueChange, type QueueChange} from "../outbox.ts";
 import {report} from "../telemetry.ts";
+import {postToTabs} from "../tabChannel.ts";
 import {useDownloadStore} from "./downloads.ts";
 import {useItemStore} from "./items.ts";
 import {adopt} from "./feeditems.ts";
@@ -127,7 +128,20 @@ export const useQueueStore = defineStore('queue', {
             for (const guid of this.guids) if (!next.has(guid)) itemStore.setPin(guid, 'queued', false)
             for (const guid of guids) itemStore.setPin(guid, 'queued', true)
             this.guids = [...guids]
-            if (save) void saveOrder(this.guids)
+            if (save) {
+                void saveOrder(this.guids)
+                postToTabs({type: 'queue', guids: [...guids]})
+            }
+        },
+        /**
+         * Take the order another tab gave the queue (src/tabChannel.ts). That
+         * tab saved it and pinned its items (the pins arrive on their own).
+         * If it changed what plays first, it took over playback: this tab
+         * pauses rather than play the same queue alongside it.
+         */
+        receiveGuids(guids: string[]) {
+            if (guids[0] !== this.guids[0]) this.paused = true
+            this.guids = [...guids]
         },
         /** Replace the queue with these items (merged into the item store). */
         setItems(items: FeedItemPreview[]) {

@@ -13,6 +13,10 @@
  *   have to work offline: bookmarked ones, and those the queue or the
  *   downloads pin. At startup `sweep` deletes the saved items that are
  *   neither pinned nor in a persisted list (src/queryCache.ts).
+ * - Every change is told to the app's other tabs (src/tabChannel.ts), which
+ *   apply it to memory only through `receive`: the tab making a change owns
+ *   its outbox entry and IndexedDB write, so nothing is sent or saved twice,
+ *   and a tab never later saves its stale copy over another tab's change.
  */
 import {defineStore} from 'pinia'
 import {reactive} from 'vue'
@@ -20,6 +24,7 @@ import client from '../client.ts'
 import {CONTENT, ITEMS, req, transact} from '../irisDb.ts'
 import {pendingItemUpdates} from '../outbox.ts'
 import {report} from '../telemetry.ts'
+import {postToTabs, type TabMessage} from '../tabChannel.ts'
 import type {FeedItem, FeedItemPreview, FeedItemUpdate} from '../types.ts'
 
 export type Pin = 'queued' | 'downloaded' | 'bookmarked'
@@ -64,6 +69,11 @@ function isNewer(incoming: FeedItemPreview, held: FeedItemPreview) {
     return (incoming.updated_at ?? '') > held.updated_at
 }
 
+/** A plain copy, for IndexedDB and the tab channel, which can't clone Vue's proxies. */
+function plain<T>(value: T): T {
+    return JSON.parse(JSON.stringify(value)) as T
+}
+
 export const useItemStore = defineStore('items', () => {
     const items = reactive<Record<string, FeedItemPreview>>({})
     const content = reactive<Record<string, string>>({})
@@ -87,9 +97,9 @@ export const useItemStore = defineStore('items', () => {
         const writes = guids.flatMap(guid => {
             const item = items[guid]
             if (!item) return []
-            // A plain copy: IndexedDB can't clone Vue's proxies, which an item
-            // copied out of a reactive object still holds (its keywords array).
-            const record: ItemRecord = {guid, item: JSON.parse(JSON.stringify(toPreview(item))) as FeedItemPreview, pins: [...(pins[guid] ?? [])], lastSeenAt: Date.now()}
+            // A plain copy: an item copied out of a reactive object still
+            // holds proxies (its keywords array).
+            const record: ItemRecord = {guid, item: plain(toPreview(item)), pins: [...(pins[guid] ?? [])], lastSeenAt: Date.now()}
             return [{record, pinned: isPinned(guid), body: content[guid]}]
         })
         if (writes.length === 0) return
@@ -117,6 +127,7 @@ export const useItemStore = defineStore('items', () => {
      * the held previews, in order.
      */
     function upsert(incoming: (FeedItemPreview | FeedItem)[], pending: Record<string, FeedItemUpdate> = {}): FeedItemPreview[] {
+        const replaced: string[] = []
         const held = incoming.map(item => {
             const guid = item.guid
             const current = items[guid]
@@ -125,6 +136,7 @@ export const useItemStore = defineStore('items', () => {
                 const preview = toPreview(item)
                 if (current) Object.assign(current, preview)
                 else items[guid] = preview
+                replaced.push(guid)
             }
             // Older content is still better than none.
             if ('encoded_content' in item && (newer || content[guid] === undefined)) {
@@ -135,6 +147,7 @@ export const useItemStore = defineStore('items', () => {
             return items[guid]
         })
         void persist(incoming.map(item => item.guid))
+        if (replaced.length) postToTabs({type: 'items', items: plain(replaced.map(guid => items[guid]))})
         return held
     }
 
@@ -144,6 +157,7 @@ export const useItemStore = defineStore('items', () => {
         if (!held) return
         Object.assign(held, patch)
         void persist([guid])
+        postToTabs({type: 'patch', guid, patch: plain(patch)})
     }
 
     /**
@@ -155,26 +169,72 @@ export const useItemStore = defineStore('items', () => {
         if (!held) return
         Object.assign(held, fields)
         void persist([guid])
+        postToTabs({type: 'patch', guid, patch: plain(fields)})
     }
 
     /** Record the version the server gave an item after a change (`PATCH` answers it). */
-    function setVersions(versions: Map<string, string>) {
+    /** Returns the versions that moved an item on. */
+    function recordVersions(versions: Iterable<[string, string]>): [string, string][] {
+        const moved: [string, string][] = []
         for (const [guid, updatedAt] of versions) {
             const held = items[guid]
             if (held && updatedAt > (held.updated_at ?? '')) {
                 held.updated_at = updatedAt
-                void persist([guid])
+                moved.push([guid, updatedAt])
             }
         }
+        return moved
     }
 
-    function setPin(guid: string, pin: ExplicitPin, on: boolean) {
+    function setVersions(versions: Map<string, string>) {
+        const moved = recordVersions(versions)
+        if (!moved.length) return
+        void persist(moved.map(([guid]) => guid))
+        postToTabs({type: 'versions', versions: moved})
+    }
+
+    /** Returns whether the pin changed. */
+    function pinInMemory(guid: string, pin: ExplicitPin, on: boolean): boolean {
         const current = pins[guid] ?? []
-        if (on === current.includes(pin)) return
+        if (on === current.includes(pin)) return false
         const next = on ? [...current, pin] : current.filter(p => p !== pin)
         if (next.length) pins[guid] = next
         else delete pins[guid]
+        return true
+    }
+
+    function setPin(guid: string, pin: ExplicitPin, on: boolean) {
+        if (!pinInMemory(guid, pin, on)) return
         void persist([guid])
+        postToTabs({type: 'pin', guid, pin, on})
+    }
+
+    /**
+     * Apply another tab's change (src/tabChannel.ts) to memory only: that tab
+     * has saved it, and sent whatever needs sending. A copy older than the
+     * one held is ignored, so messages arriving out of order are harmless.
+     */
+    function receive(message: TabMessage) {
+        switch (message.type) {
+            case 'items':
+                for (const item of message.items) {
+                    const current = items[item.guid]
+                    if (!current) items[item.guid] = item
+                    else if (isNewer(item, current)) Object.assign(current, item)
+                }
+                break
+            case 'patch': {
+                const held = items[message.guid]
+                if (held) Object.assign(held, message.patch)
+                break
+            }
+            case 'versions':
+                recordVersions(message.versions)
+                break
+            case 'pin':
+                pinInMemory(message.guid, message.pin, message.on)
+                break
+        }
     }
 
     const fetchingContent = new Set<string>()
@@ -272,5 +332,5 @@ export const useItemStore = defineStore('items', () => {
         for (const guid of missingContent) void ensureContent(guid)
     }
 
-    return {items, content, pins, pinsOf, isPinned, upsert, apply, setFields, setVersions, setPin, getFull, hydrate, sweep}
+    return {items, content, pins, pinsOf, isPinned, upsert, apply, setFields, setVersions, setPin, receive, getFull, hydrate, sweep}
 })

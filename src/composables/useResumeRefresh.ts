@@ -3,6 +3,7 @@ import {useDocumentVisibility, useIntervalFn, useOnline} from '@vueuse/core'
 import {useQueryCache} from '@pinia/colada'
 import {useQueueStore} from '../stores/queue.ts'
 import {onSessionRenewed} from '../session.ts'
+import {syncItemChanges} from '../deltaSync.ts'
 
 /** Retry sending changes made offline this often while the app stays open. */
 const SYNC_RETRY_MS = 60_000
@@ -22,6 +23,10 @@ const SYNC_RETRY_MS = 60_000
  *   can be unreachable while the browser still reports being online. A
  *   queue whose load failed is loaded again (which sends them first); a
  *   working queue is left alone, as replacing it could disturb playback.
+ * - Fetches the items changed on the server since the last time (another
+ *   device's progress, finished items, bookmarks; src/deltaSync.ts) on
+ *   those same occasions, and once at startup, so the lists and the queue
+ *   follow without refetching every page.
  * - When the Access session is renewed without this page reloading
  *   (src/session.ts), sends what the expired session held back and refetches
  *   every query in use, whatever its age.
@@ -33,6 +38,7 @@ export function useResumeRefresh() {
     function syncPending() {
         if (queueStore.loadState === 'error') void queueStore.loadQueue()
         else void queueStore.syncPending()
+        void syncItemChanges()
     }
 
     const visibility = useDocumentVisibility()
@@ -46,6 +52,7 @@ export function useResumeRefresh() {
     })
 
     useIntervalFn(syncPending, SYNC_RETRY_MS)
+    void syncItemChanges()
 
     onScopeDispose(onSessionRenewed(() => {
         syncPending()

@@ -25,6 +25,8 @@ import {
     getActiveTranscriptRequest,
     getFeeds,
     getBookmarkedFeedItems,
+    getChangedFeedItems,
+    getLatestItemVersion,
     getFeedItems,
     getFeedItemsForFeed,
     getStreamItems,
@@ -563,6 +565,45 @@ function streamSort(value: unknown): StreamSort | null {
     return value === 'date-desc' || value === 'date-asc' ? value : null
 }
 
+/******************************************************************************
+ * Delta sync: the items changed since the app last asked
+ *****************************************************************************/
+
+const MAX_CHANGES_PAGE = 200
+const VERSION_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/
+
+const changesRoutes = new Hono<Bindings>()
+    /**
+     * Previews of the items whose `updated_at` is at or after `updated_since`,
+     * oldest change first, a page at a time, and `until`: where the next sync
+     * starts once there is no `next_cursor`. Without `updated_since`, no items,
+     * only `until` (the newest version there is), so a first sync starts now.
+     */
+    .get('/changes', validator('query', (value, c) => {
+        const since = queryValue(value.updated_since) || undefined
+        if (since !== undefined && !VERSION_PATTERN.test(since)) return apiError(c, 400, 'Invalid updated_since')
+        const cursor = queryValue(value.cursor) || undefined
+        if (cursor && !decodeCursor(cursor)) return apiError(c, 400, 'Invalid cursor')
+        const limit = Math.min(Math.max(queryInt(value.limit) ?? MAX_CHANGES_PAGE, 1), MAX_CHANGES_PAGE)
+        const query: {updated_since?: string, cursor?: string, limit?: number} = {updated_since: since, cursor, limit}
+        return query
+    }), async (c) => {
+        const query = c.req.valid('query')
+        if (!query.updated_since) {
+            return c.json({items: [] as ClientFeedItemPreview[], next_cursor: null as string | null, until: await getLatestItemVersion(c.env.DB)}, 200)
+        }
+        const page = await getChangedFeedItems(c.env.DB, query.updated_since, {
+            limit: query.limit ?? MAX_CHANGES_PAGE,
+            cursor: query.cursor ? decodeCursor(query.cursor) : null,
+        })
+        const last = page.items[page.items.length - 1]
+        return c.json({
+            items: page.items.map(item => new ClientFeedItemPreview(item)),
+            next_cursor: page.nextCursor,
+            until: last?.updated_at ?? query.updated_since,
+        }, 200)
+    })
+
 const streamRoutes = new Hono<Bindings>()
     .get('/stream', async (c) => {
         return c.json({items: [...builtinClientStreams(), ...await listUserStreams(c.env.DB)]}, 200)
@@ -1018,6 +1059,7 @@ export const app = new Hono<Bindings>()
     .route('/', feedRoutes)
     .route('/', feedItemRoutes)
     .route('/', streamRoutes)
+    .route('/', changesRoutes)
     .route('/', queueRoutes)
     .route('/', commandRoutes)
     .route('/', notificationRoutes)

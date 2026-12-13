@@ -259,6 +259,8 @@ function stubFeedListByDefault() {
     if (!vi.isMockFunction(client.getFeeds)) stubClient('getFeeds', ok([]))
     // Likewise the streams list (the home page's tabs): the built-in ones.
     if (!vi.isMockFunction(client.getStreams)) stubClient('getStreams', ok(BUILTIN_DEFINITIONS))
+    // And delta sync (src/deltaSync.ts, started by the app shell): nothing changed.
+    if (!vi.isMockFunction(client.getItemChanges)) stubClient('getItemChanges', ok({items: [], next_cursor: null, until: ''}))
 }
 
 /**

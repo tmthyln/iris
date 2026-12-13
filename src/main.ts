@@ -8,6 +8,7 @@ import {useQueueStore} from './stores/queue.ts'
 import {announceRenewal, listenForRenewal} from './session.ts'
 import {installQueryCache, queryCacheReady} from './queryCache.ts'
 import {listedGuids} from './composables/useItemLists.ts'
+import {startTabSync} from './tabSync.ts'
 
 import './assets/styles.scss'
 
@@ -39,6 +40,8 @@ installErrorReporting(app, router)
 const pinia = createPinia()
 app.use(pinia).use(router)
 installQueryCache(app)
+// Hear the other tabs' item and queue changes (src/tabSync.ts).
+startTabSync(pinia)
 // Saved items and the persisted query cache are restored before the first
 // render, so the pages that show them offline have them at once. Small
 // IndexedDB reads; neither rejects.

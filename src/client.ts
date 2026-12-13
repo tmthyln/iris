@@ -237,6 +237,10 @@ const client = {
     async getFeedItems({bookmarked, stream, limit, cursor}: GetFeedItemsOptions = {}) {
         return asPage(await request(o => rpc.api.feeditem.$get({query: {bookmarked: bookmarked || undefined, stream, limit, cursor: cursor ?? undefined}}, o)))
     },
+    /** The items changed since a version (`until` of the last sync), for delta sync; without one, only where to start. */
+    getItemChanges({since, cursor}: {since?: string, cursor?: string} = {}) {
+        return request(o => rpc.api.changes.$get({query: {updated_since: since, cursor}}, o))
+    },
     modifyFeedItem(itemGuid: string, updateData: FeedItemUpdate) {
         return request(o => rpc.api.feeditem[':guid'].$patch({param: {guid: param(itemGuid)}, json: updateData}, o))
     },

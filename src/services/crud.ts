@@ -3,7 +3,7 @@ import {type RawFeed, type RawFeedFile, type RawFeedItem, type RawFeedSource, ty
 import {type ChannelData, type ChannelItemData, computeFeedItemContentHash, sha256Encode} from "./utils/files";
 import {type FetchSuccessFileResult} from "./types";
 import {log} from "./utils/log";
-import {type ItemCursor, keyset, type SortOrder, toPage} from "./utils/cursor";
+import {encodeCursor, type ItemCursor, keyset, type SortOrder, toPage} from "./utils/cursor";
 import {BUILTIN_STREAMS, builtinStream, parseItemFilter, type ItemFilter, type StreamSort} from "../lib/streams";
 
 export async function getAdjacentFeedItems(db: D1Database, guid: string) {
@@ -280,6 +280,41 @@ export async function getFeedItemDateRange(db: D1Database, feedGuid: string) {
 /** Bookmarked items of every feed, finished or not, newest first. */
 export async function getBookmarkedFeedItems(db: D1Database, options: PageOptions = {}) {
     return itemPage(db, {from: 'feed_item', where: 'feed_item.bookmarked = TRUE', params: []}, 'desc', options)
+}
+
+/**
+ * Items whose `updated_at` is at or after `since`, oldest change first, for
+ * the app's delta sync (`GET /api/changes`). Paged by a keyset on
+ * (updated_at, guid), carried in the usual cursor shape with `updated_at` in
+ * its date slot. Inclusive, because `updated_at` has millisecond resolution
+ * and a row written in the same millisecond as the last one seen, after it
+ * was read, would be missed by `>`; the client ignores copies it already
+ * holds.
+ */
+export async function getChangedFeedItems(db: D1Database, since: string, options: {limit: number, cursor?: ItemCursor | null}) {
+    const {limit, cursor = null} = options
+    const after = cursor ? 'AND (updated_at > ? OR (updated_at = ? AND guid > ?))' : ''
+    const {results} = await db
+        .prepare(`
+            SELECT * FROM feed_item
+            WHERE updated_at >= ? ${after}
+            ORDER BY updated_at, guid
+            LIMIT ?`)
+        .bind(since, ...(cursor ? [cursor.date, cursor.date, cursor.guid] : []), limit + 1)
+        .all<RawFeedItem>()
+    const rows = results.map(item => new ServerFeedItem(item))
+    const items = rows.slice(0, limit)
+    const last = items[items.length - 1]
+    return {
+        items,
+        nextCursor: rows.length > limit && last ? encodeCursor({date: last.updated_at, guid: last.guid}) : null,
+    }
+}
+
+/** The newest `updated_at` of any item ('' when there are none): where a first delta sync starts from. */
+export async function getLatestItemVersion(db: D1Database): Promise<string> {
+    const row = await db.prepare('SELECT MAX(updated_at) AS latest FROM feed_item').first<{latest: string | null}>()
+    return row?.latest ?? ''
 }
 
 /******************************************************************************

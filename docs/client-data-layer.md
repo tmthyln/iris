@@ -401,7 +401,14 @@ activate, delete the `iris-api` cache. `X-Iris-From-Cache`/`fromCache` go with
 it; "is this stale?" becomes Colada's `isStale` plus the session/connectivity
 state.
 
-### 8. Cross-tab item sync (later)
+### 8. Cross-tab item sync
+
+(Done in step 10: `src/tabChannel.ts`, `src/tabSync.ts`. Unlike the plan
+below, `upsert`s broadcast the newer copies themselves, not GUIDs to reread:
+the sender's IndexedDB write may not have landed when the message arrives.
+Version and pin changes are broadcast too, so a tab never later saves stale
+ones over another tab's. A tab hearing that another changed what plays first
+pauses. Download progress is still per tab.)
 
 Until this step, two open tabs reconcile only through refetches (on focus, on
 the minute) and through `updated_at`, which stops an old copy from winning. That
@@ -484,8 +491,8 @@ Each step ships on its own and leaves the app working.
    parameter, and UI to pick one.
 9. **(Done)** **User-defined streams**: the `stream` table, `GET/POST/PATCH/DELETE
    /api/stream`, and an editor.
-10. **Cross-tab item sync** (§8) and **delta sync** (`updated_since`).
-11. **Suggested streams**: the action log, the analysis job, and the proposal
+10. **(Done)** **Cross-tab item sync** (§8) and **delta sync** (`GET /api/changes?updated_since=`, `src/deltaSync.ts`: the previews changed at or after the last pass's `until`, oldest first, paged by (updated_at, guid); only items already held are merged; the first sync just records where to start).
+11. **(Deferred)** **Suggested streams**: the action log, the analysis job, and the proposal
     UI.
 
 ## Decided
