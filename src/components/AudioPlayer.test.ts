@@ -3,10 +3,14 @@ import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
 import client from '../client.ts'
 import {useDownloadStore} from '../stores/downloads.ts'
 import {UNDO_MS, useQueueStore} from '../stores/queue.ts'
-import {flushPromises, makeItem, ok, stubClient, mountApp, okPatch} from '../testing/helpers.ts'
+import {err, flushPromises, makeItem, ok, stubClient, mountApp, okPatch} from '../testing/helpers.ts'
 import {flush} from '../telemetry.ts'
 import type {ClientLogEvent} from '../types.ts'
 import AudioPlayer from './AudioPlayer.vue'
+import {ITEMS, req, transact} from '../irisDb.ts'
+
+const LATER = '2026-06-01T00:00:00.000Z'
+import {useItemStore} from '../stores/items.ts'
 
 // jsdom's media element implements none of the playback machinery.
 beforeEach(() => {
@@ -30,7 +34,7 @@ async function mountPlayer(items: ReturnType<typeof makeItem>[], seed?: (pinia: 
     const pinia = createPinia()
     setActivePinia(pinia)
     const queueStore = useQueueStore()
-    queueStore.items = items
+    queueStore.setItems(items)
     seed?.(pinia)
     const mounted = await mountApp(AudioPlayer, {}, {pinia})
     await flushPromises()
@@ -102,7 +106,7 @@ describe('playback controls', () => {
         const audio = await loadMetadata(wrapper, 200)
         expect(audio.currentTime).toBe(20)
 
-        queueStore.items = [{...cached, progress: 0.6}]
+        queueStore.setItems([{...cached, progress: 0.6, updated_at: LATER}])   // the server's newer copy
         await flushPromises()
         expect(audio.currentTime).toBe(120)
     })
@@ -117,7 +121,7 @@ describe('playback controls', () => {
         audio.currentTime = 50
         audio.dispatchEvent(new Event('timeupdate'))
 
-        queueStore.items = [{...item, progress: 0.6}]
+        queueStore.setItems([{...item, progress: 0.6, updated_at: LATER}])
         await flushPromises()
         expect(audio.currentTime).toBe(50)
     })
@@ -130,21 +134,21 @@ describe('playback controls', () => {
         await wrapper.find('[title="Skip forward 30 seconds"]').trigger('click')
         expect(audio.currentTime).toBe(50)
 
-        queueStore.items = [{...item, progress: 0.6}]
+        queueStore.setItems([{...item, progress: 0.6, updated_at: LATER}])
         await flushPromises()
         expect(audio.currentTime).toBe(50)
     })
 
-    it('keeps the saved position in the cached queue for the next page load', async () => {
-        stubClient('modifyFeedItem', okPatch())
+    it('saves the position in the item store for the next page load', async () => {
+        stubClient('modifyFeedItem', err(null, 'Network unavailable'))
         const item = episode()
         const {wrapper, queueStore} = await mountPlayer([item])
         await loadMetadata(wrapper, 300)
 
         queueStore.requestSeek(150)
         await flushPromises()
-        const saved = JSON.parse(localStorage.getItem('iris-queue')!) as {guid: string, progress: number}[]
-        expect(saved[0]).toMatchObject({guid: item.guid, progress: 0.5})
+        const saved = await transact(ITEMS, 'readonly', tx => req(tx.objectStore(ITEMS).get(item.guid) as IDBRequest<{item: {progress: number}} | undefined>))
+        expect(saved?.item.progress).toBe(0.5)
     })
 
     it('starts a newly loaded episode from a requested position, over its saved progress', async () => {
@@ -257,7 +261,7 @@ describe('audio source', () => {
         const downloaded = (guid: string, pinnedCopy: boolean) => () => {
             const downloadStore = useDownloadStore()
             downloadStore.statuses[guid] = {state: 'downloaded', size: 1, downloadedAt: '2024-01-01T00:00:00Z'}
-            if (pinnedCopy) downloadStore.downloadedItems[guid] = episode({guid, pinned_audio: true})
+            downloadStore.pinnedCopies[guid] = pinnedCopy
             vi.spyOn(downloadStore, 'getLocalUrl').mockResolvedValue('blob:local-copy')
         }
 
@@ -293,11 +297,11 @@ describe('audio source', () => {
 
         it('keeps the source when the audio is pinned mid-episode', async () => {
             const item = episode()
-            const {wrapper, queueStore} = await mountPlayer([item])
+            const {wrapper} = await mountPlayer([item])
             const audio = await loadMetadata(wrapper, 300)
             audio.currentTime = 120
 
-            queueStore.markAudioPinned(item.guid)
+            useItemStore().setFields(item.guid, {pinned_audio: true})   // a transcript completed
             await flushPromises()
 
             expect(wrapper.find('source').attributes('src')).toBe(item.enclosure_url)
@@ -305,9 +309,9 @@ describe('audio source', () => {
 
         it('switches when the audio is pinned before playback starts', async () => {
             const item = episode()
-            const {wrapper, queueStore} = await mountPlayer([item])
+            const {wrapper} = await mountPlayer([item])
 
-            queueStore.markAudioPinned(item.guid)
+            useItemStore().setFields(item.guid, {pinned_audio: true})   // a transcript completed
             await flushPromises()
 
             expect(wrapper.find('source').attributes('src')).toBe(`/api/feeditem/${item.guid}/media`)
@@ -526,7 +530,7 @@ describe('full player', () => {
     it('closes itself once the queue has run out', async () => {
         const mounted = await openFullPlayer([episode()], '/downloads')
         mounted.queueStore.loadState = 'loaded'
-        mounted.queueStore.items = []
+        mounted.queueStore.setItems([])
         await flushPromises()
         expect(mounted.router.currentRoute.value.fullPath).toBe('/downloads')
     })
@@ -585,7 +589,7 @@ describe('full player', () => {
         await slider.trigger('input')
         expect(mounted.wrapper.find('dialog .times').text()).toContain('2:30')
 
-        mounted.queueStore.items = [next]
+        mounted.queueStore.setItems([next])
         await flushPromises()
         expect(mounted.wrapper.find('dialog .times').text()).not.toContain('2:30')
 

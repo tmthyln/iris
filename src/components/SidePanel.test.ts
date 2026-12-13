@@ -79,8 +79,10 @@ describe('downloads link', () => {
         expect(wrapper.find('.tag').exists()).toBe(false)
 
         const downloadStore = useDownloadStore()
-        downloadStore.downloadedItems['item-1'] = makeItem()
-        downloadStore.downloadedItems['item-2'] = makeItem()
+        for (const item of [makeItem(), makeItem()]) {
+            useItemStore().upsert([item])
+            downloadStore.statuses[item.guid] = {state: 'downloaded', size: 1, downloadedAt: '2024-01-01T00:00:00Z'}
+        }
         await wrapper.vm.$nextTick()
         expect(wrapper.find('.tag').text()).toBe('2')
     })

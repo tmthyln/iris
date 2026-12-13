@@ -1,7 +1,6 @@
 import {defineStore} from "pinia";
 import type {FeedItem, FeedItemPreview, FeedItemUpdate} from "../types.ts";
 import {flushOutbox, pendingItemUpdates, putItemUpdate} from '../outbox.ts'
-import {useDownloadStore} from "./downloads.ts";
 import {useItemStore} from "./items.ts";
 import {addToBookmarksList} from "../composables/useItemLists.ts";
 
@@ -79,9 +78,8 @@ export const useFeedItemStore = defineStore('feeditems', {
             return false
         },
         /**
-         * Apply a change to the item store's copy, to the object passed in
-         * (which may be a copy of its own, e.g. the queue's) and to the copy
-         * stored with its download (what the downloads page shows offline).
+         * Apply a change to the item store's copy (what every page shows) and
+         * to the object passed in, in case it is a copy of its own.
          */
         updateCopies(feedItem: FeedItemPreview, patch: FeedItemUpdate) {
             // Through the store's (reactive) copy first: when feedItem is
@@ -89,7 +87,6 @@ export const useFeedItemStore = defineStore('feeditems', {
             // store nothing to change, and the lists would not update.
             useItemStore().apply(feedItem.guid, patch)
             Object.assign(feedItem, patch)
-            void useDownloadStore().updateItem(feedItem.guid, patch)
         },
         /**
          * Send the changes waiting in the outbox (queue operations included).

@@ -44,7 +44,7 @@ describe('an expired session', () => {
 
     it('waits while an episode plays, showing a banner instead, and navigates once it is paused', async () => {
         const queueStore = useQueueStore()
-        queueStore.items = [makeItem()]
+        queueStore.setItems([makeItem()])
         queueStore.paused = false
         const wrapper = mountBanner()
 

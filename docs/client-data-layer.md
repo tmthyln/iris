@@ -478,7 +478,7 @@ Each step ships on its own and leaves the app working.
    `recent`/`bookmarked` paging code and `iris-bookmarked`.
 5. **(Done)** **SubscriptionView, item page, adjacent, search** onto queries; delete
    ItemView's three-way offline fallback.
-6. **Queue and downloads** onto the item store; migrate the downloads `items`
+6. **(Done)** **Queue and downloads** onto the item store (the queue as GUIDs in its own store, its order saved in `iris-data.cache`, rather than a `['queue']` query: it changes locally first and the server follows); migrate the downloads `items`
    store.
 7. **Remove the service worker API cache** and `fromCache`.
 8. **Built-in streams**: the filter spec and validator, the `stream`

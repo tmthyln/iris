@@ -134,7 +134,7 @@ describe('seeking', () => {
     it('jumps within the episode while it is playing', async () => {
         const wrapper = await mountOpen()
         const queueStore = useQueueStore()
-        queueStore.items = [ITEM]
+        queueStore.setItems([ITEM])
         await wrapper.vm.$nextTick()
 
         await wrapper.findAll('.transcript-timestamp')[1].trigger('click')
@@ -160,7 +160,7 @@ describe('seeking', () => {
         await wrapper.vm.$nextTick()
         expect(wrapper.find('.is-current').exists()).toBe(false)
 
-        queueStore.items = [ITEM]
+        queueStore.setItems([ITEM])
         await wrapper.vm.$nextTick()
         expect(wrapper.find('.is-current').text()).toBe('One minute in.')
     })

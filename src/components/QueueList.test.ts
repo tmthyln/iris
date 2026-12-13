@@ -19,7 +19,7 @@ async function mountQueue(count: number, {roomy = false, attach = false} = {}) {
     setActivePinia(pinia)
     const queueStore = useQueueStore()
     const items = Array.from({length: count}, (_, i) => makeItem({title: `Episode ${i}`}))
-    queueStore.items = items
+    queueStore.setItems(items)
     const mounted = await mountApp(QueueList, {props: {roomy}, attachTo: attach ? document.body : undefined}, {pinia})
     layOutRows(mounted.wrapper.element as Element)
     return {...mounted, queueStore, items}

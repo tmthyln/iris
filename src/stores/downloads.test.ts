@@ -3,15 +3,17 @@ import {createPinia, setActivePinia} from 'pinia'
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
 import {reactive, toRaw} from 'vue'
 import {flush} from '../telemetry.ts'
-import {makeItem, ok, stubClient} from '../testing/helpers.ts'
+import {flushPromises, makeItem, ok, stubClient} from '../testing/helpers.ts'
 import {useDownloadStore} from './downloads.ts'
+import {useItemStore} from './items.ts'
 
 const AUDIO_BYTES = 1000
 
-function audioItem() {
+function audioItem(overrides: Parameters<typeof makeItem>[0] = {}) {
     return makeItem({
         enclosure_url: 'https://cdn.example.com/episode.mp3',
         enclosure_type: 'audio/mpeg',
+        ...overrides,
     })
 }
 
@@ -79,7 +81,9 @@ describe('downloadItem', () => {
         await store.downloadItem(item)
 
         expect(store.isDownloaded(item.guid)).toBe(true)
+        await flushPromises()
         setActivePinia(createPinia())
+        await useItemStore().hydrate()
         const nextSession = useDownloadStore()
         await nextSession.init()
         expect(nextSession.downloadedItems[item.guid]).toEqual(toRaw(item))
@@ -93,7 +97,9 @@ describe('downloadItem', () => {
         await store.downloadItem(item)
 
         // Simulate a new page load: fresh Pinia over the same IndexedDB.
+        await flushPromises()
         setActivePinia(createPinia())
+        await useItemStore().hydrate()
         const nextSession = useDownloadStore()
         await nextSession.init()
         expect(nextSession.isDownloaded(item.guid)).toBe(true)
@@ -288,34 +294,45 @@ describe('scheduleDelete', () => {
 })
 
 describe('the downloaded item', () => {
-    it('is kept with the download and follows updates across page loads', async () => {
+    /** The next page load: the item store restored, then the downloads. */
+    async function nextSession() {
+        setActivePinia(createPinia())
+        await useItemStore().hydrate()
+        const store = useDownloadStore()
+        await store.init()
+        return store
+    }
+
+    it('lives in the item store, pinned, and follows changes made there across page loads', async () => {
         const item = reactive(audioItem())
         stubMediaFetch()
         const store = useDownloadStore()
         await store.init()
         await store.downloadItem(item)
+        expect(useItemStore().pinsOf(item.guid)).toContain('downloaded')
 
-        await store.updateItem(item.guid, {progress: 0.4, bookmarked: true})
-        // A copy: the caller's object (the queue's) changing does not change it.
-        item.pinned_audio = true
+        useItemStore().apply(item.guid, {progress: 0.4, bookmarked: true})
+        // A transcript completing later pins the audio, but not this file.
+        useItemStore().setFields(item.guid, {pinned_audio: true})
+        await flushPromises()
 
-        setActivePinia(createPinia())
-        const nextSession = useDownloadStore()
-        await nextSession.init()
-        expect(nextSession.downloadedItems[item.guid]).toMatchObject({progress: 0.4, bookmarked: true, pinned_audio: false})
-        expect(nextSession.isPinnedCopy(item.guid)).toBe(false)
+        const next = await nextSession()
+        expect(next.downloadedItems[item.guid]).toMatchObject({progress: 0.4, bookmarked: true, pinned_audio: true})
+        expect(next.isPinnedCopy(item.guid)).toBe(false)
     })
 
-    it('ignores updates to an item that is not downloaded', async () => {
+    it('is unpinned when the download is deleted', async () => {
+        const item = audioItem()
+        stubMediaFetch()
         const store = useDownloadStore()
         await store.init()
-        await store.updateItem('missing', {progress: 0.5})
-        expect(store.downloadedItems['missing']).toBeUndefined()
+        await store.downloadItem(item)
+        await store.deleteDownload(item.guid)
+        expect(useItemStore().pinsOf(item.guid)).not.toContain('downloaded')
     })
 
-    it('is read from the audio record of a download made before the item store existed', async () => {
-        const item = audioItem()
-        // A version 3 database, as an earlier release left it.
+    it('moves from the audio record of a version 3 download into the item store', async () => {
+        const item = audioItem({pinned_audio: true})
         await new Promise<void>((resolve, reject) => {
             const request = indexedDB.open('iris-downloads', 3)
             request.onupgradeneeded = () => {
@@ -338,11 +355,49 @@ describe('the downloaded item', () => {
         const store = useDownloadStore()
         await store.init()
         expect(store.downloadedItems[item.guid]).toEqual(item)
+        expect(store.isPinnedCopy(item.guid)).toBe(true)
+        await flushPromises()
 
-        await store.updateItem(item.guid, {finished: true})
-        setActivePinia(createPinia())
-        const nextSession = useDownloadStore()
-        await nextSession.init()
-        expect(nextSession.downloadedItems[item.guid]?.finished).toBe(true)
+        const next = await nextSession()
+        expect(next.downloadedItems[item.guid]).toMatchObject({guid: item.guid, title: item.title})
+        expect(next.isPinnedCopy(item.guid)).toBe(true)
+    })
+
+    it('moves from a version 4 items store into the item store, emptying it', async () => {
+        const item = audioItem({progress: 0.3})
+        await new Promise<void>((resolve, reject) => {
+            const request = indexedDB.open('iris-downloads', 4)
+            request.onupgradeneeded = () => {
+                const db = request.result
+                db.createObjectStore('audio', {keyPath: 'guid'}).put({
+                    guid: item.guid,
+                    blob: new Blob([new Uint8Array(10)]),
+                    enclosure_url: item.enclosure_url,
+                    enclosure_type: item.enclosure_type,
+                    size: 10,
+                    downloaded_at: '2024-01-05T12:00:00Z',
+                })
+                db.createObjectStore('pending_deletions', {keyPath: 'guid'})
+                db.createObjectStore('items', {keyPath: 'guid'}).put({guid: item.guid, item})
+            }
+            request.onsuccess = () => { request.result.close(); resolve() }
+            request.onerror = () => reject(request.error ?? new Error('open failed'))
+        })
+
+        const store = useDownloadStore()
+        await store.init()
+        expect(store.downloadedItems[item.guid]).toMatchObject({progress: 0.3})
+        await flushPromises()
+
+        const remaining = await new Promise<number>((resolve, reject) => {
+            const request = indexedDB.open('iris-downloads')
+            request.onsuccess = () => {
+                const count = request.result.transaction('items').objectStore('items').count()
+                count.onsuccess = () => { request.result.close(); resolve(count.result) }
+            }
+            request.onerror = () => reject(request.error ?? new Error('open failed'))
+        })
+        expect(remaining).toBe(0)
+        expect((await nextSession()).downloadedItems[item.guid]).toMatchObject({progress: 0.3})
     })
 })

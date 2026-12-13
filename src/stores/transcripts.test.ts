@@ -21,7 +21,7 @@ afterEach(() => {
 describe('pinned audio', () => {
     it('marks a queued item once polling sees its transcript finish', async () => {
         const queueStore = useQueueStore()
-        queueStore.items = [makeItem({guid: 'item-a'}), makeItem({guid: 'item-b'})]
+        queueStore.setItems([makeItem({guid: 'item-a'}), makeItem({guid: 'item-b'})])
         const transcript = makeTranscript({feed_item_guid: 'item-a', status: 'processing'})
         stubClient('listTranscripts', ok([transcript]))
         const store = useTranscriptStore()

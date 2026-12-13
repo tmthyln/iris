@@ -119,18 +119,19 @@ watch(duration, (newDuration) => {
     }
 })
 
-// The queue first renders from its localStorage copy, whose progress can be stale
+// The queue first renders from its saved copy, whose progress can be stale
 // (saved before the last session's listening, or on another device), and the
-// server's copy of the same episode can arrive after the duration is known.
-// Until the episode has been played or positioned here, start it from the latest
-// copy. Only a new copy counts: saves update the current one in place, and their
-// responses can come back out of order.
+// server's newer copy of the same episode can arrive after the duration is
+// known. Until the episode has been played or positioned here, start it from
+// the latest copy. Only a newer version counts (the item store updates the
+// item in place): saves here change the progress without one.
 let positionedGuid: string | null = null
 function markPositioned() {
     if (currentItem.value) positionedGuid = currentItem.value.guid
 }
-watch(currentItem, (item, oldItem) => {
-    if (!item || item === oldItem || item.guid !== oldItem?.guid || item.guid === positionedGuid) return
+watch(() => [currentItem.value?.guid, currentItem.value?.updated_at] as const, ([guid, version], [oldGuid, oldVersion]) => {
+    const item = currentItem.value
+    if (!item || guid !== oldGuid || version === oldVersion || guid === positionedGuid) return
     if (queueStore.pendingStart?.guid === item.guid) return
     if (!(duration.value > 0 && isFinite(duration.value))) return
     if (item.progress > 0 && item.progress < 1) currentTime.value = item.progress * duration.value
@@ -151,11 +152,10 @@ watch(playing, (isPlaying) => {
     }
 })
 
-// The queue item is the object updateItemProgress updates, so the localStorage
-// copy gets the new position too, for the next page load.
+// The queue's item is the item store's copy, which keeps the position for the
+// next page load too.
 async function saveProgress(item: FeedItemPreview, progress: number) {
     await feedItemStore.updateItemProgress(item, progress)
-    queueStore.persist()
 }
 
 function seek(seconds: number) {

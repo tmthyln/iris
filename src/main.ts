@@ -4,6 +4,7 @@ import router from './router'
 import {createPinia} from "pinia";
 import {installErrorReporting} from './telemetry'
 import {useItemStore} from './stores/items.ts'
+import {useQueueStore} from './stores/queue.ts'
 import {announceRenewal, listenForRenewal} from './session.ts'
 import {installQueryCache, queryCacheReady} from './queryCache.ts'
 import {listedGuids} from './composables/useItemLists.ts'
@@ -44,7 +45,8 @@ installQueryCache(app)
 // Then the saved items no persisted list references any more, and that
 // aren't pinned, are deleted (in the background).
 const itemStore = useItemStore(pinia)
-void Promise.all([itemStore.hydrate(), queryCacheReady()]).finally(() => {
+// The queue's order is restored after the items it refers to.
+void Promise.all([itemStore.hydrate().then(() => useQueueStore(pinia).restore()), queryCacheReady()]).finally(() => {
     app.mount('#app')
     void itemStore.sweep(listedGuids())
 })

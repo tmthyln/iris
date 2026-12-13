@@ -91,7 +91,7 @@ describe('playing', () => {
         const {feed, item} = podcastSetup()
         const {wrapper} = await mountControls(feed, item)
         const queueStore = useQueueStore()
-        queueStore.items = [item]
+        queueStore.setItems([item])
         queueStore.paused = true
         await wrapper.vm.$nextTick()
 
@@ -105,11 +105,11 @@ describe('playing', () => {
         const {feed, item} = podcastSetup()
         const {wrapper} = await mountControls(feed, item)
         const queueStore = useQueueStore()
-        queueStore.items = [makeItem(), item]
+        queueStore.setItems([makeItem(), item])
         await wrapper.vm.$nextTick()
         expect(wrapper.find('button.tag').text()).toContain('Queued')
 
-        queueStore.items = []
+        queueStore.setItems([])
         item.finished = true
         await wrapper.vm.$nextTick()
         expect(wrapper.find('button.tag').text()).toContain('Play Again')
@@ -131,7 +131,7 @@ describe('queueing', () => {
         const {feed, item} = podcastSetup()
         stubClient('removeQueueItem', ok([]))
         const {wrapper} = await mountControls(feed, item)
-        useQueueStore().items = [makeItem(), item]
+        useQueueStore().setItems([makeItem(), item])
         await wrapper.vm.$nextTick()
 
         await button(wrapper, 'playlist_add_check').trigger('click')

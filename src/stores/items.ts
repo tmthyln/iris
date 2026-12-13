@@ -146,6 +146,17 @@ export const useItemStore = defineStore('items', () => {
         void persist([guid])
     }
 
+    /**
+     * Set fields the server changes by itself and the app learns of first
+     * (a transcript completing pins its audio): local only, not sent.
+     */
+    function setFields(guid: string, fields: Partial<FeedItemPreview>) {
+        const held = items[guid]
+        if (!held) return
+        Object.assign(held, fields)
+        void persist([guid])
+    }
+
     /** Record the version the server gave an item after a change (`PATCH` answers it). */
     function setVersions(versions: Map<string, string>) {
         for (const [guid, updatedAt] of versions) {
@@ -261,5 +272,5 @@ export const useItemStore = defineStore('items', () => {
         for (const guid of missingContent) void ensureContent(guid)
     }
 
-    return {items, content, pins, pinsOf, isPinned, upsert, apply, setVersions, setPin, getFull, hydrate, sweep}
+    return {items, content, pins, pinsOf, isPinned, upsert, apply, setFields, setVersions, setPin, getFull, hydrate, sweep}
 })

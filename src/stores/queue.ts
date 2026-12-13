@@ -1,31 +1,57 @@
 import {defineStore} from "pinia";
 import {type FeedItemPreview, type LoadingState} from "../types.ts";
 import client from "../client.ts";
+import {CACHE, req, transact} from "../irisDb.ts";
 import {flushOutbox, hasPendingQueueChanges, putQueueChange, type QueueChange} from "../outbox.ts";
+import {report} from "../telemetry.ts";
 import {useDownloadStore} from "./downloads.ts";
 import {useItemStore} from "./items.ts";
 import {adopt} from "./feeditems.ts";
 
-const STORAGE_KEY = 'iris-queue'
+/**
+ * The playback queue (docs/client-data-layer.md §5): an ordered list of GUIDs,
+ * its items in the item store, pinned `queued` there so they (and their
+ * content) are kept offline. Local first: a change applies here at once and
+ * goes to the server through the outbox, in order; the server's queue is
+ * adopted once it has every change.
+ *
+ * The order is saved in IndexedDB (`iris-data.cache`, key `queue`) and
+ * restored before the app mounts (`restore()`), so the player shows the
+ * queue at once, offline too.
+ */
+const ORDER_KEY = 'queue'
+// Where earlier versions kept the queue (the items themselves); moved in once.
+const LEGACY_STORAGE_KEY = 'iris-queue'
 
 // How long a removal from the queue list can be undone.
 export const UNDO_MS = 6000
 let undoTimer: ReturnType<typeof setTimeout> | undefined
 
-function saveQueueToStorage(items: FeedItemPreview[]) {
+async function saveOrder(guids: string[]) {
     try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(items))
-    } catch {
-        // Ignore storage errors
+        await transact(CACHE, 'readwrite', tx => req(tx.objectStore(CACHE).put(JSON.stringify(guids), ORDER_KEY)))
+    } catch (error) {
+        report('warn', 'Queue: could not save its order', {error})
     }
 }
 
-function loadQueueFromStorage(): FeedItemPreview[] {
+async function loadOrder(): Promise<string[] | null> {
     try {
-        const raw = localStorage.getItem(STORAGE_KEY)
-        return raw ? JSON.parse(raw) as FeedItemPreview[] : []
+        const raw = await transact(CACHE, 'readonly', tx => req(tx.objectStore(CACHE).get(ORDER_KEY) as IDBRequest<string | undefined>))
+        return raw ? JSON.parse(raw) as string[] : null
     } catch {
-        return []
+        return null
+    }
+}
+
+function takeLegacyQueue(): FeedItemPreview[] | null {
+    try {
+        const raw = localStorage.getItem(LEGACY_STORAGE_KEY)
+        if (raw === null) return null
+        localStorage.removeItem(LEGACY_STORAGE_KEY)
+        return JSON.parse(raw) as FeedItemPreview[]
+    } catch {
+        return null
     }
 }
 
@@ -43,7 +69,8 @@ function ensureDownloaded(items: FeedItemPreview[]) {
 export const useQueueStore = defineStore('queue', {
     state() {
         return {
-            items: [] as FeedItemPreview[],
+            /** The queue's order: the item playing first. */
+            guids: [] as string[],
             paused: true,
             loadState: 'unloaded' as LoadingState,
             // Seek position (seconds) requested from outside the player
@@ -60,28 +87,57 @@ export const useQueueStore = defineStore('queue', {
         }
     },
     getters: {
-        currentlyPlaying: (state) => state.items[0] ?? null,
-        upcoming: (state) => state.items.slice(1),
+        /** The queued items, from the item store (one it doesn't hold is skipped). */
+        items(state): FeedItemPreview[] {
+            const {items} = useItemStore()
+            return state.guids.map(guid => items[guid]).filter((item): item is FeedItemPreview => item !== undefined)
+        },
+        currentlyPlaying(): FeedItemPreview | null {
+            return this.items[0] ?? null
+        },
+        upcoming(): FeedItemPreview[] {
+            return this.items.slice(1)
+        },
         // Whether the queue list has anything to show: upcoming items, or the
         // undo for the last one removed.
-        hasUpNext: (state) => state.items.length > 1 || state.lastRemoved !== null,
+        hasUpNext(): boolean {
+            return this.items.length > 1 || this.lastRemoved !== null
+        },
     },
     actions: {
+        /**
+         * Restore the queue saved by the last session (or kept by an earlier
+         * version), before the app mounts; its items come from the item
+         * store, restored alongside. Never rejects.
+         */
+        async restore() {
+            const legacy = takeLegacyQueue()
+            if (legacy) {
+                useItemStore().upsert(legacy)
+                this.setGuids(legacy.map(item => item.guid))
+                return
+            }
+            const order = await loadOrder()
+            if (order && this.guids.length === 0) this.setGuids(order, {save: false})
+        },
+        /** Replace the queue's order: pins what joined it, unpins what left, and saves it. */
+        setGuids(guids: string[], {save = true} = {}) {
+            const itemStore = useItemStore()
+            const next = new Set(guids)
+            for (const guid of this.guids) if (!next.has(guid)) itemStore.setPin(guid, 'queued', false)
+            for (const guid of guids) itemStore.setPin(guid, 'queued', true)
+            this.guids = [...guids]
+            if (save) void saveOrder(this.guids)
+        },
+        /** Replace the queue with these items (merged into the item store). */
+        setItems(items: FeedItemPreview[]) {
+            useItemStore().upsert(items)
+            this.setGuids(items.map(item => item.guid))
+        },
         async loadQueue() {
             if (this.loadState === 'loading') return
             this.loadState = 'loading'
-
-            // Hydrate from localStorage immediately so the player can render
-            // (in a loading state) while we await the network round-trip.
-            if (this.items.length === 0) {
-                const saved = loadQueueFromStorage()
-                if (saved.length) {
-                    this.items = saved
-                    // The item page works offline for a queued item.
-                    useItemStore().upsert(saved)
-                    ensureDownloaded(saved)
-                }
-            }
+            ensureDownloaded(this.items)
 
             // The server's queue is stale until the changes made offline
             // reach it, and would otherwise replace them; likewise the
@@ -90,14 +146,13 @@ export const useQueueStore = defineStore('queue', {
             const result = synced ? await client.getQueue() : null
             const items = result?.ok ? result.data : null
             if (items) {
-                void adopt(items)
-                this.items = items
-                saveQueueToStorage(items)
-                ensureDownloaded(items)
+                // A change made while the request was out is newer than it.
+                if (!(await hasPendingQueueChanges())) await this.adoptServerItems(items)
+                ensureDownloaded(this.items)
                 this.loadState = 'loaded'
             } else {
-                // The localStorage copy (if any) stays visible; the state
-                // records the failure so a resume can retry.
+                // The saved queue stays visible; the state records the
+                // failure so a resume can retry.
                 this.loadState = 'error'
             }
         },
@@ -105,33 +160,32 @@ export const useQueueStore = defineStore('queue', {
             return this.currentlyPlaying?.guid === item.guid
         },
         itemQueued(item: FeedItemPreview) {
-            return !this.itemPlaying(item) && this.items.some(i => i.guid === item.guid)
+            return !this.itemPlaying(item) && this.guids.includes(item.guid)
         },
         itemQueuedOrPlaying(item: FeedItemPreview) {
-            return this.items.some(i => i.guid === item.guid)
+            return this.guids.includes(item.guid)
         },
         async addItem(item: FeedItemPreview, position?: number) {
-            const optimistic = position !== undefined
-                ? [...this.items.slice(0, position), item, ...this.items.slice(position)]
-                : [...this.items, item]
-            this.items = optimistic
-            saveQueueToStorage(optimistic)
+            const itemStore = useItemStore()
+            if (!itemStore.items[item.guid]) itemStore.upsert([item])
+            const guids = this.guids.filter(guid => guid !== item.guid)
+            if (position !== undefined) guids.splice(position, 0, item.guid)
+            else guids.push(item.guid)
+            this.setGuids(guids)
             ensureDownloaded([item])
 
             await this.applyChange({op: 'add', guid: item.guid, position})
             return true
         },
         async removeItem(item: FeedItemPreview) {
-            const optimistic = this.items.filter(i => i.guid !== item.guid)
-            this.items = optimistic
-            saveQueueToStorage(optimistic)
+            this.setGuids(this.guids.filter(guid => guid !== item.guid))
 
             await this.applyChange({op: 'remove', guid: item.guid})
             return true
         },
         /** Remove an item the user asked to remove, keeping it for undoRemove for a while. */
         async removeWithUndo(item: FeedItemPreview) {
-            const position = this.items.findIndex(i => i.guid === item.guid)
+            const position = this.guids.indexOf(item.guid)
             if (position < 0) return false
             this.forgetRemoved()
             this.lastRemoved = {item, position}
@@ -145,7 +199,7 @@ export const useQueueStore = defineStore('queue', {
             this.forgetRemoved()
             if (this.itemQueuedOrPlaying(removed.item)) return false
             // Behind the episode playing now, unless nothing is.
-            const position = Math.min(Math.max(removed.position, 1), this.items.length)
+            const position = Math.min(Math.max(removed.position, 1), this.guids.length)
             return this.addItem(removed.item, position)
         },
         forgetRemoved() {
@@ -154,18 +208,15 @@ export const useQueueStore = defineStore('queue', {
         },
         async clearQueue(keepFirst: boolean) {
             this.forgetRemoved()
-            const optimistic = keepFirst ? this.items.slice(0, 1) : []
-            this.items = optimistic
-            saveQueueToStorage(optimistic)
+            this.setGuids(keepFirst ? this.guids.slice(0, 1) : [])
 
             await this.applyChange({op: 'clear', keepFirst})
             return true
         },
         async moveItem(item: FeedItemPreview, position: number) {
-            const without = this.items.filter(i => i.guid !== item.guid)
-            without.splice(position, 0, item)
-            this.items = without
-            saveQueueToStorage(without)
+            const without = this.guids.filter(guid => guid !== item.guid)
+            without.splice(position, 0, item.guid)
+            this.setGuids(without)
 
             await this.applyChange({op: 'move', guid: item.guid, position})
             return true
@@ -188,26 +239,15 @@ export const useQueueStore = defineStore('queue', {
         async syncPending(): Promise<boolean> {
             const result = await flushOutbox()
             useItemStore().setVersions(result.versions)
-            if (result.queueItems) this.adoptServerItems(result.queueItems)
+            if (result.queueItems) await this.adoptServerItems(result.queueItems)
             return result.done
         },
         hasPendingChanges(): Promise<boolean> {
             return hasPendingQueueChanges()
         },
-        adoptServerItems(items: FeedItemPreview[]) {
-            void adopt(items)
-            this.items = items
-            saveQueueToStorage(items)
-        },
-        /** Save the queue as it is now, e.g. after an item's progress changed in place. */
-        persist() {
-            saveQueueToStorage(this.items)
-        },
-        markAudioPinned(guid: string) {
-            const item = this.items.find(i => i.guid === guid)
-            if (!item) return
-            item.pinned_audio = true
-            saveQueueToStorage(this.items)
+        /** Take the server's queue, its items merged into the item store. */
+        async adoptServerItems(items: FeedItemPreview[]) {
+            this.setGuids(await adopt(items))
         },
         togglePaused() {
             this.paused = !this.paused
@@ -226,7 +266,7 @@ export const useQueueStore = defineStore('queue', {
         async playItem(item: FeedItemPreview) {
             if (!this.itemQueued(item)) {
                 await this.addItem(item, 0)
-            } else if (this.items[0]?.guid !== item.guid) {
+            } else if (this.guids[0] !== item.guid) {
                 await this.removeItem(item)
                 await this.addItem(item, 0)
             }

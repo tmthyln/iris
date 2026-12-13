@@ -254,17 +254,18 @@ describe('finished and bookmarks changed offline', () => {
 
 })
 
-describe('the copy kept with a download', () => {
+describe('a downloaded item', () => {
     beforeEach(() => {
         localStorage.clear()
         globalThis.indexedDB = new IDBFactory()
     })
 
-    it('gets the progress, finished and bookmarked changes, offline too', async () => {
+    it('shows the progress, finished and bookmarked changes on the downloads page, offline too', async () => {
         const downloads = useDownloadStore()
         await downloads.init()
         const item = makeItem({progress: 0.2})
-        downloads.downloadedItems[item.guid] = {...item}
+        useItemStore().upsert([{...item}])
+        downloads.statuses[item.guid] = {state: 'downloaded', size: 1, downloadedAt: '2024-01-01T00:00:00Z'}
         const store = useFeedItemStore()
 
         stubClient('modifyFeedItem', err(null, 'Network unavailable'))

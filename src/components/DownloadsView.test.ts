@@ -3,10 +3,11 @@ import {useDownloadStore} from '../stores/downloads.ts'
 import {useFeedStore} from '../stores/feeds.ts'
 import {makeFeed, makeItem, mountApp} from '../testing/helpers.ts'
 import DownloadsView from './DownloadsView.vue'
+import {useItemStore} from '../stores/items.ts'
 
 function seedDownload(store: ReturnType<typeof useDownloadStore>, size: number, downloadedAt: string, itemOverrides = {}) {
     const item = makeItem({enclosure_url: 'https://example.com/a.mp3', ...itemOverrides})
-    store.downloadedItems[item.guid] = item
+    useItemStore().upsert([item])   // as downloading it does
     store.statuses[item.guid] = {state: 'downloaded', size, downloadedAt}
     store.totalStorageUsed += size
     return item

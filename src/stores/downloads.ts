@@ -1,5 +1,5 @@
 import {defineStore} from "pinia";
-import {reactive, ref, toRaw} from "vue";
+import {computed, reactive, ref, toRaw} from "vue";
 import type {FeedItemPreview} from "../types.ts";
 import {apiFetch, mediaPath, newRequestId, REQUEST_ID_HEADER} from "../client.ts";
 import {report} from "../telemetry.ts";
@@ -20,16 +20,13 @@ interface DownloadRecord {
     enclosure_type: string | null
     size: number
     downloaded_at: string
-    // v3 only: the item as it was when downloaded. Since v4 the item lives in
-    // ITEM_STORE_NAME, kept up to date; this is read for older downloads.
+    // v3 only: the item as it was when downloaded (moved to the item store).
     item_data?: FeedItemPreview
 }
 
 /**
- * The item a download is of, kept apart from the audio so that its progress,
- * finished and bookmarked flags can be rewritten cheaply as they change: it
- * is what the downloads page (and the item page, offline) has to go on when
- * the API cannot be reached.
+ * v4 only: the downloaded item, kept apart from the audio. Since v5 items
+ * live in the item store (pinned `downloaded`); init moves these there.
  */
 interface ItemRecord {
     guid: string
@@ -37,11 +34,15 @@ interface ItemRecord {
 }
 
 /**
- * The fields of a downloaded item that follow the item after it is downloaded.
- * Not `pinned_audio`: on a download it says whether the file *is* the pinned
- * copy, which a transcript completed later does not make it.
+ * What a download records about its file (v5). `pinned_audio` says whether
+ * the file *is* the audio pinned for the episode's transcripts: an item's
+ * own `pinned_audio` can become true later (a transcript completing) without
+ * an earlier download becoming that copy.
  */
-export type DownloadedItemPatch = Partial<Pick<FeedItemPreview, 'progress' | 'finished' | 'bookmarked'>>
+interface FileRecord {
+    guid: string
+    pinned_audio: boolean
+}
 
 interface DeletionRecord {
     guid: string
@@ -51,10 +52,11 @@ interface DeletionRecord {
 /* ── IndexedDB helpers ── */
 
 const DB_NAME = 'iris-downloads'
-const DB_VERSION = 4
+const DB_VERSION = 5
 const STORE_NAME = 'audio'
 const DELETION_STORE_NAME = 'pending_deletions'
 const ITEM_STORE_NAME = 'items'
+const FILE_STORE_NAME = 'files'
 
 function openDb(): Promise<IDBDatabase> {
     return new Promise((resolve, reject) => {
@@ -70,8 +72,13 @@ function openDb(): Promise<IDBDatabase> {
                 db.createObjectStore(DELETION_STORE_NAME, {keyPath: 'guid'})
             }
             // v4: the downloaded items' metadata, apart from the blobs
+            // (emptied since v5, when items moved to the item store)
             if (!db.objectStoreNames.contains(ITEM_STORE_NAME)) {
                 db.createObjectStore(ITEM_STORE_NAME, {keyPath: 'guid'})
+            }
+            // v5: what each download records about its file
+            if (!db.objectStoreNames.contains(FILE_STORE_NAME)) {
+                db.createObjectStore(FILE_STORE_NAME, {keyPath: 'guid'})
             }
         }
         request.onsuccess = () => resolve(request.result)
@@ -127,19 +134,38 @@ function dbGetAllMeta(db: IDBDatabase): Promise<{ guid: string; size: number; do
     })
 }
 
-function dbPutItem(db: IDBDatabase, record: ItemRecord): Promise<void> {
+function dbPutFile(db: IDBDatabase, record: FileRecord): Promise<void> {
     return new Promise((resolve, reject) => {
-        const tx = db.transaction(ITEM_STORE_NAME, 'readwrite')
-        tx.objectStore(ITEM_STORE_NAME).put(record)
+        const tx = db.transaction(FILE_STORE_NAME, 'readwrite')
+        tx.objectStore(FILE_STORE_NAME).put(record)
         tx.oncomplete = () => resolve()
         tx.onerror = () => reject(tx.error ?? new Error('IndexedDB transaction failed'))
     })
 }
 
-function dbDeleteItem(db: IDBDatabase, guid: string): Promise<void> {
+function dbDeleteFile(db: IDBDatabase, guid: string): Promise<void> {
+    return new Promise((resolve, reject) => {
+        const tx = db.transaction(FILE_STORE_NAME, 'readwrite')
+        tx.objectStore(FILE_STORE_NAME).delete(guid)
+        tx.oncomplete = () => resolve()
+        tx.onerror = () => reject(tx.error ?? new Error('IndexedDB transaction failed'))
+    })
+}
+
+function dbGetAllFiles(db: IDBDatabase): Promise<FileRecord[]> {
+    return new Promise((resolve, reject) => {
+        const tx = db.transaction(FILE_STORE_NAME, 'readonly')
+        const request = tx.objectStore(FILE_STORE_NAME).getAll()
+        request.onsuccess = () => resolve(request.result as FileRecord[])
+        request.onerror = () => reject(request.error ?? new Error('IndexedDB request failed'))
+    })
+}
+
+/** Empty the v4 items store, once its items are in the item store. */
+function dbClearItems(db: IDBDatabase): Promise<void> {
     return new Promise((resolve, reject) => {
         const tx = db.transaction(ITEM_STORE_NAME, 'readwrite')
-        tx.objectStore(ITEM_STORE_NAME).delete(guid)
+        tx.objectStore(ITEM_STORE_NAME).clear()
         tx.oncomplete = () => resolve()
         tx.onerror = () => reject(tx.error ?? new Error('IndexedDB transaction failed'))
     })
@@ -186,8 +212,20 @@ function dbGetAllDeletions(db: IDBDatabase): Promise<DeletionRecord[]> {
 export const useDownloadStore = defineStore('downloads', () => {
     const statuses = reactive<Record<string, DownloadStatus>>({})
     const blobUrls = reactive<Record<string, string>>({})
-    const downloadedItems = reactive<Record<string, FeedItemPreview>>({})
+    /** Whether each download is of the pinned audio (see FileRecord). */
+    const pinnedCopies = reactive<Record<string, boolean>>({})
     const totalStorageUsed = ref(0)
+    const itemStore = useItemStore()
+
+    /** The downloaded items, from the item store, by GUID. */
+    const downloadedItems = computed<Record<string, FeedItemPreview>>(() => {
+        const result: Record<string, FeedItemPreview> = {}
+        for (const [guid, status] of Object.entries(statuses)) {
+            const item = itemStore.items[guid]
+            if (typeof status === 'object' && status.state === 'downloaded' && item) result[guid] = item
+        }
+        return result
+    })
 
     let db: IDBDatabase | null = null
 
@@ -195,20 +233,25 @@ export const useDownloadStore = defineStore('downloads', () => {
         try {
             db = await openDb()
             const metas = await dbGetAllMeta(db)
-            const items = new Map((await dbGetAllItems(db)).map(record => [record.guid, record.item]))
+            const files = new Map((await dbGetAllFiles(db)).map(record => [record.guid, record]))
+            // Items kept by v3/v4 downloads move to the item store, which
+            // keeps the newer of two copies.
+            const legacyItems = new Map((await dbGetAllItems(db)).map(record => [record.guid, record.item]))
             let total = 0
             for (const meta of metas) {
                 statuses[meta.guid] = {state: 'downloaded', size: meta.size, downloadedAt: meta.downloadedAt}
                 total += meta.size
-                const item = items.get(meta.guid) ?? meta.itemData
-                if (item) {
-                    downloadedItems[meta.guid] = item
+                const legacy = legacyItems.get(meta.guid) ?? meta.itemData
+                const file = files.get(meta.guid)
+                pinnedCopies[meta.guid] = file?.pinned_audio ?? legacy?.pinned_audio ?? false
+                if (legacy) {
+                    itemStore.upsert([legacy])
+                    if (!file) await dbPutFile(db, {guid: meta.guid, pinned_audio: pinnedCopies[meta.guid]})
                 }
+                itemStore.setPin(meta.guid, 'downloaded', true)
             }
+            if (legacyItems.size) await dbClearItems(db)
             totalStorageUsed.value = total
-            // Into the item store too, so the item page works offline for a
-            // downloaded item. (The item store keeps the newer of two copies.)
-            useItemStore().upsert(Object.values(downloadedItems))
             void navigator.storage?.persist?.()
 
             // Process any deletions that were scheduled before the page was closed
@@ -301,15 +344,15 @@ export const useDownloadStore = defineStore('downloads', () => {
                 size: blob.size,
                 downloaded_at: now,
             })
-            // A copy, not the caller's (often the queue's) object, whose
-            // pinned_audio may change without the file changing. Callers pass
-            // items out of reactive state; IndexedDB cannot clone a Proxy.
-            const itemCopy = structuredClone(toRaw(item))
-            await dbPutItem(db, {guid: item.guid, item: itemCopy})
+            // Whether this file is the pinned audio, as it is now: the item's
+            // flag may become true later without this file changing.
+            await dbPutFile(db, {guid: item.guid, pinned_audio: item.pinned_audio})
+            pinnedCopies[item.guid] = item.pinned_audio
+            if (!itemStore.items[item.guid]) itemStore.upsert([toRaw(item)])
+            itemStore.setPin(item.guid, 'downloaded', true)
 
             statuses[item.guid] = {state: 'downloaded', size: blob.size, downloadedAt: now}
             totalStorageUsed.value += blob.size
-            downloadedItems[item.guid] = itemCopy
 
             // Pre-create the blob URL
             blobUrls[item.guid] = URL.createObjectURL(blob)
@@ -349,14 +392,15 @@ export const useDownloadStore = defineStore('downloads', () => {
                 totalStorageUsed.value -= status.size
             }
             await dbDelete(db, guid)
-            await dbDeleteItem(db, guid)
+            await dbDeleteFile(db, guid)
             await dbDeleteDeletion(db, guid)
             if (blobUrls[guid]) {
                 URL.revokeObjectURL(blobUrls[guid])
                 delete blobUrls[guid]
             }
             statuses[guid] = 'idle'
-            delete downloadedItems[guid]
+            delete pinnedCopies[guid]
+            itemStore.setPin(guid, 'downloaded', false)
         } catch (err) {
             report('error', 'Failed to delete a download', {error: err, details: {feedItemGuid: guid}})
         }
@@ -379,21 +423,6 @@ export const useDownloadStore = defineStore('downloads', () => {
         return url
     }
 
-    /**
-     * Record a change to a downloaded item (a no-op for one not downloaded),
-     * so the copy kept with the download stays current across page loads.
-     */
-    async function updateItem(guid: string, patch: DownloadedItemPatch) {
-        const item = downloadedItems[guid]
-        if (!item || !db) return
-        Object.assign(item, patch)
-        try {
-            await dbPutItem(db, {guid, item: structuredClone(toRaw(item))})
-        } catch (err) {
-            report('error', 'Failed to save a downloaded item', {error: err, details: {feedItemGuid: guid}})
-        }
-    }
-
     function isDownloaded(guid: string): boolean {
         const status = statuses[guid]
         return typeof status === 'object' && status.state === 'downloaded'
@@ -401,7 +430,7 @@ export const useDownloadStore = defineStore('downloads', () => {
 
     /** Whether the download is of the audio pinned for the transcript, not an earlier copy with other ads. */
     function isPinnedCopy(guid: string): boolean {
-        return downloadedItems[guid]?.pinned_audio === true
+        return pinnedCopies[guid] === true
     }
 
     function getStatus(guid: string): DownloadStatus {
@@ -410,6 +439,7 @@ export const useDownloadStore = defineStore('downloads', () => {
 
     return {
         statuses,
+        pinnedCopies,
         blobUrls,
         downloadedItems,
         totalStorageUsed,
@@ -419,7 +449,6 @@ export const useDownloadStore = defineStore('downloads', () => {
         deleteDownload,
         scheduleDelete,
         getLocalUrl,
-        updateItem,
         isDownloaded,
         isPinnedCopy,
         getStatus,

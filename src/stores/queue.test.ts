@@ -1,12 +1,12 @@
 import {createPinia, setActivePinia} from 'pinia'
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
 import client from '../client.ts'
+import {CACHE, req, transact} from '../irisDb.ts'
 import {pendingQueueChanges} from '../outbox.ts'
-import {err, makeItem, ok, stubClient, stubClientPending} from '../testing/helpers.ts'
+import {err, flushPromises, makeItem, ok, stubClient, stubClientPending} from '../testing/helpers.ts'
 import {useDownloadStore} from './downloads.ts'
+import {useItemStore} from './items.ts'
 import {UNDO_MS, useQueueStore} from './queue.ts'
-
-const STORAGE_KEY = 'iris-queue'
 
 beforeEach(() => {
     setActivePinia(createPinia())
@@ -14,13 +14,27 @@ beforeEach(() => {
 })
 afterEach(() => vi.restoreAllMocks())
 
-function storedQueue(): unknown {
-    const raw = localStorage.getItem(STORAGE_KEY)
-    return raw ? JSON.parse(raw) : null
+const guids = (items: {guid: string}[]) => items.map(item => item.guid)
+
+/** The order saved for the next page load. */
+async function savedOrder(): Promise<string[] | null> {
+    await flushPromises()
+    const raw = await transact(CACHE, 'readonly', tx => req(tx.objectStore(CACHE).get('queue') as IDBRequest<string | undefined>))
+    return raw ? JSON.parse(raw) as string[] : null
+}
+
+/** The next page load: items restored, then the queue's order. */
+async function nextSession() {
+    await flushPromises()
+    setActivePinia(createPinia())
+    await useItemStore().hydrate()
+    const store = useQueueStore()
+    await store.restore()
+    return store
 }
 
 describe('loadQueue', () => {
-    it('loads the queue from the server and persists it to localStorage', async () => {
+    it('loads the queue from the server, its order saved for the next page load', async () => {
         const items = [makeItem(), makeItem()]
         stubClient('getQueue', ok(items))
         const store = useQueueStore()
@@ -28,34 +42,45 @@ describe('loadQueue', () => {
         await store.loadQueue()
         expect(store.items).toEqual(items)
         expect(store.loadState).toBe('loaded')
-        expect(storedQueue()).toEqual(items)
+        expect(await savedOrder()).toEqual(guids(items))
+        expect(useItemStore().pinsOf(items[0].guid)).toContain('queued')
     })
 
-    it('hydrates from localStorage while the network round-trip is pending', async () => {
+    it('restores the saved queue before the network round-trip, then takes the server\'s', async () => {
         const saved = [makeItem()]
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(saved))
+        useQueueStore().setItems(saved)
+        const store = await nextSession()
+        expect(store.items).toEqual(saved)      // before any request
+
         const {resolve} = stubClientPending('getQueue')
-        const store = useQueueStore()
-
         const loading = store.loadQueue()
-        expect(store.items).toEqual(saved)      // immediate hydration
         expect(store.loadState).toBe('loading')
-
         const serverItems = [makeItem(), makeItem()]
         resolve(ok(serverItems))
         await loading
         expect(store.items).toEqual(serverItems)
+        expect(useItemStore().pinsOf(saved[0].guid)).not.toContain('queued')
     })
 
-    it('keeps the hydrated queue when the server is unreachable', async () => {
+    it('keeps the restored queue when the server is unreachable', async () => {
         const saved = [makeItem()]
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(saved))
+        useQueueStore().setItems(saved)
+        const store = await nextSession()
         stubClient('getQueue', err(null, 'Network unavailable'))
-        const store = useQueueStore()
 
         await store.loadQueue()
         expect(store.items).toEqual(saved)
         expect(store.loadState).toBe('error')
+    })
+
+    it('moves in the queue an earlier version kept in localStorage', async () => {
+        const saved = [makeItem(), makeItem()]
+        localStorage.setItem('iris-queue', JSON.stringify(saved))
+        const store = useQueueStore()
+        await store.restore()
+        expect(store.items).toEqual(saved)
+        expect(localStorage.getItem('iris-queue')).toBeNull()
+        expect(await savedOrder()).toEqual(guids(saved))
     })
 
     it('starts downloading queued audio that is not downloaded yet', async () => {
@@ -85,7 +110,7 @@ describe('membership getters', () => {
     it('distinguishes playing (head) from queued (rest)', () => {
         const store = useQueueStore()
         const [head, tail, absent] = [makeItem(), makeItem(), makeItem()]
-        store.items = [head, tail]
+        store.setItems([head, tail])
 
         expect(store.currentlyPlaying).toEqual(head)
         expect(store.upcoming).toEqual([tail])
@@ -105,14 +130,14 @@ describe('queue mutations', () => {
         const serverOrder = [existing, added]
         const {resolve} = stubClientPending('queueFeedItem')
         const store = useQueueStore()
-        store.items = [existing]
+        store.setItems([existing])
 
         const call = store.addItem(added)
         expect(store.items).toEqual([existing, added])   // optimistic
         resolve(ok(serverOrder))
         await call
         expect(store.items).toEqual(serverOrder)
-        expect(storedQueue()).toEqual(serverOrder)
+        expect(await savedOrder()).toEqual(guids(serverOrder))
         expect(vi.mocked(client.queueFeedItem)).toHaveBeenCalledExactlyOnceWith(added.guid, undefined)
     })
 
@@ -120,7 +145,7 @@ describe('queue mutations', () => {
         const [a, b, inserted] = [makeItem(), makeItem(), makeItem()]
         stubClient('queueFeedItem', ok([a, inserted, b]))
         const store = useQueueStore()
-        store.items = [a, b]
+        store.setItems([a, b])
 
         const call = store.addItem(inserted, 1)
         expect(store.items).toEqual([a, inserted, b])
@@ -135,14 +160,14 @@ describe('queue mutations', () => {
 
         await store.addItem(added)
         expect(store.items).toEqual([added])
-        expect(storedQueue()).toEqual([added])
+        expect(await savedOrder()).toEqual(guids([added]))
     })
 
     it('removeItem drops the item optimistically', async () => {
         const [a, b] = [makeItem(), makeItem()]
         stubClient('removeQueueItem', ok([b]))
         const store = useQueueStore()
-        store.items = [a, b]
+        store.setItems([a, b])
 
         const call = store.removeItem(a)
         expect(store.items).toEqual([b])
@@ -154,7 +179,7 @@ describe('queue mutations', () => {
         const [head, tail] = [makeItem(), makeItem()]
         stubClient('clearQueue', ok([head]))
         const store = useQueueStore()
-        store.items = [head, tail]
+        store.setItems([head, tail])
 
         const call = store.clearQueue(true)
         expect(store.items).toEqual([head])
@@ -165,18 +190,18 @@ describe('queue mutations', () => {
     it('clearQueue can empty everything', async () => {
         stubClient('clearQueue', ok([]))
         const store = useQueueStore()
-        store.items = [makeItem(), makeItem()]
+        store.setItems([makeItem(), makeItem()])
 
         await store.clearQueue(false)
         expect(store.items).toEqual([])
-        expect(storedQueue()).toEqual([])
+        expect(await savedOrder()).toEqual(guids([]))
     })
 
     it('moveItem reorders optimistically', async () => {
         const [a, b, c] = [makeItem(), makeItem(), makeItem()]
         stubClient('moveQueueItem', ok([b, c, a]))
         const store = useQueueStore()
-        store.items = [a, b, c]
+        store.setItems([a, b, c])
 
         const call = store.moveItem(a, 2)
         expect(store.items).toEqual([b, c, a])
@@ -184,17 +209,20 @@ describe('queue mutations', () => {
         expect(vi.mocked(client.moveQueueItem)).toHaveBeenCalledExactlyOnceWith(a.guid, 2)
     })
 
-    it('moveItem reorders synchronously, before the server answers, in either direction', () => {
+    it('moveItem reorders synchronously, before the server answers, in either direction', async () => {
         const [a, b, c, d] = [makeItem(), makeItem(), makeItem(), makeItem()]
-        stubClientPending('moveQueueItem')
+        const {resolve} = stubClientPending('moveQueueItem')
         const store = useQueueStore()
-        store.items = [a, b, c, d]
+        store.setItems([a, b, c, d])
 
         void store.moveItem(b, 3)
         expect(store.items).toEqual([a, c, d, b])
         void store.moveItem(b, 1)
         expect(store.items).toEqual([a, b, c, d])
-        expect(storedQueue()).toEqual([a, b, c, d])
+        expect(await savedOrder()).toEqual(guids([a, b, c, d]))
+        // Answer the moves, or the outbox stays busy for the tests after.
+        resolve(ok([a, b, c, d]))
+        await flushPromises()
     })
 })
 
@@ -206,7 +234,7 @@ describe('undoable removal', () => {
         stubClient('removeQueueItem', ok([a, c]))
         stubClient('queueFeedItem', ok([a, b, c]))
         const store = useQueueStore()
-        store.items = [a, b, c]
+        store.setItems([a, b, c])
 
         await store.removeWithUndo(b)
         expect(store.items).toEqual([a, c])
@@ -224,7 +252,7 @@ describe('undoable removal', () => {
         const [a, b] = [makeItem(), makeItem()]
         stubClient('removeQueueItem', ok([a]))
         const store = useQueueStore()
-        store.items = [a, b]
+        store.setItems([a, b])
 
         await store.removeWithUndo(b)
         expect(store.upcoming).toEqual([])
@@ -239,10 +267,10 @@ describe('undoable removal', () => {
         stubClient('removeQueueItem', ok([]))
         stubClient('queueFeedItem', ok([]))
         const store = useQueueStore()
-        store.items = [a, b, c]
+        store.setItems([a, b, c])
 
         await store.removeWithUndo(c)
-        store.items = [b]   // a finished meanwhile
+        store.setItems([b])   // a finished meanwhile
         void store.undoRemove()
         expect(store.items).toEqual([b, c])
     })
@@ -252,7 +280,7 @@ describe('undoable removal', () => {
         stubClient('removeQueueItem', ok([a]))
         stubClient('queueFeedItem', ok([a, b]))
         const store = useQueueStore()
-        store.items = [a, b]
+        store.setItems([a, b])
 
         await store.removeWithUndo(b)
         await store.addItem(b)
@@ -266,7 +294,7 @@ describe('undoable removal', () => {
         stubClient('removeQueueItem', ok([a]))
         stubClient('clearQueue', ok([]))
         const store = useQueueStore()
-        store.items = [a, b]
+        store.setItems([a, b])
 
         await store.removeWithUndo(b)
         await store.clearQueue(false)
@@ -280,11 +308,11 @@ describe('offline changes', () => {
 
     it('keeps a change the server never received, and replays changes in order before loading', async () => {
         const [a, b, c] = [makeItem(), makeItem(), makeItem()]
-        localStorage.setItem(STORAGE_KEY, JSON.stringify([a, b]))
         stubClient('getQueue', offline())
         stubClient('removeQueueItem', offline())
         stubClient('queueFeedItem', offline())
         const store = useQueueStore()
+        store.setItems([a, b])   // restored from the last session
         await store.loadQueue()
 
         // Finish the first episode and queue another while offline.
@@ -350,7 +378,7 @@ describe('playback', () => {
         const fresh = makeItem()
         stubClient('queueFeedItem', ok([fresh, playing]))
         const store = useQueueStore()
-        store.items = [playing]
+        store.setItems([playing])
 
         await store.playItem(fresh)
         expect(vi.mocked(client.queueFeedItem)).toHaveBeenCalledExactlyOnceWith(fresh.guid, 0)
@@ -363,7 +391,7 @@ describe('playback', () => {
         stubClient('removeQueueItem', ok([head]))
         stubClient('queueFeedItem', ok([queued, head]))
         const store = useQueueStore()
-        store.items = [head, queued]
+        store.setItems([head, queued])
 
         await store.playItem(queued)
         expect(vi.mocked(client.removeQueueItem)).toHaveBeenCalledExactlyOnceWith(queued.guid)
