@@ -100,6 +100,41 @@ describe('playback controls', () => {
         expect(rateButton.text()).toBe('1.25x')
     })
 
+    it('starts the rate over at 1x when tapped a while after the last change', async () => {
+        vi.useFakeTimers({toFake: ['Date'], now: new Date('2026-01-01T00:00:00Z')})
+        const {wrapper} = await mountPlayer([episode()])
+        await loadMetadata(wrapper, 300)
+        const rateButton = wrapper.find('button.tag')
+
+        await rateButton.trigger('click')
+        vi.setSystemTime(Date.now() + 2_000)
+        await rateButton.trigger('click')
+        expect(rateButton.text()).toBe('1.5x')
+
+        // Quick taps keep stepping through the cycle...
+        vi.setSystemTime(Date.now() + 9_000)
+        await rateButton.trigger('click')
+        expect(rateButton.text()).toBe('1.75x')
+
+        // ...but after a pause the next tap goes back to 1x,
+        vi.setSystemTime(Date.now() + 10_000)
+        await rateButton.trigger('click')
+        expect(rateButton.text()).toBe('1x')
+        // and the one after that steps on from there.
+        await rateButton.trigger('click')
+        expect(rateButton.text()).toBe('1.25x')
+    })
+
+    it('steps on from 1x even after a pause', async () => {
+        vi.useFakeTimers({toFake: ['Date'], now: new Date('2026-01-01T00:00:00Z')})
+        const {wrapper} = await mountPlayer([episode()])
+        await loadMetadata(wrapper, 300)
+        const rateButton = wrapper.find('button.tag')
+        vi.setSystemTime(Date.now() + 60_000)
+        await rateButton.trigger('click')
+        expect(rateButton.text()).toBe('1.25x')
+    })
+
     it('moves to the server copy\'s progress when it arrives after the cached one has loaded (#281)', async () => {
         const cached = episode({progress: 0.1})
         const {wrapper, queueStore} = await mountPlayer([cached])

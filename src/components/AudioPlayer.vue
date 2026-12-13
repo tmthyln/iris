@@ -192,7 +192,19 @@ async function skipNext() {
 }
 
 const playbackRates = [1, 1.25, 1.5, 1.75, 2, 0.25, 0.5]
+// Taps in quick succession step through the rates; a tap this long after the
+// last change starts over at 1x, so getting back to normal speed is one tap
+// instead of a trip around the cycle.
+const RATE_RESET_MS = 10_000
+let lastRateChange = 0
 function cyclePlaybackRate() {
+    const now = Date.now()
+    const stale = now - lastRateChange >= RATE_RESET_MS
+    lastRateChange = now
+    if (stale && rate.value !== 1) {
+        rate.value = 1
+        return
+    }
     const currentIndex = playbackRates.indexOf(rate.value)
     const nextIndex = (currentIndex + 1) % playbackRates.length
     rate.value = playbackRates[nextIndex]
