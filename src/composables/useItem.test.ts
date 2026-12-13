@@ -1,5 +1,5 @@
 import {createPinia} from 'pinia'
-import {afterEach, describe, expect, it, vi} from 'vitest'
+import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
 import {defineComponent, h, ref} from 'vue'
 import client from '../client.ts'
 import {useFeedItemStore} from '../stores/feeditems.ts'
@@ -7,6 +7,7 @@ import {useItemStore} from '../stores/items.ts'
 import {createTestPinia, err, flushPromises, makeFullItem, makeItem, mountApp, ok, stubClient, stubClientPending} from '../testing/helpers.ts'
 import {prefetchItem, useItem} from './useItem.ts'
 
+beforeEach(() => stubClient('getItemLinks', ok({links: {}})))
 afterEach(() => vi.restoreAllMocks())
 
 const offline = () => err(null, 'Network unavailable')
@@ -107,7 +108,7 @@ describe('the neighbours', () => {
 })
 
 describe('prefetchItem', () => {
-    it('fetches an item and its neighbours ahead, so a visit needs no request', async () => {
+    it('fetches an item, its neighbours and its links ahead, so a visit needs no request', async () => {
         const pinia = createTestPinia()
         const item = makeFullItem()
         stubClient('getFeedItem', ok(item))
@@ -119,5 +120,16 @@ describe('prefetchItem', () => {
         expect(state.item.value?.encoded_content).toBe(item.encoded_content)
         expect(vi.mocked(client.getFeedItem)).toHaveBeenCalledOnce()
         expect(vi.mocked(client.getAdjacentFeedItems)).toHaveBeenCalledOnce()
+        expect(vi.mocked(client.getItemLinks)).toHaveBeenCalledOnce()
+    })
+
+    it('still fetches the item when its links cannot be fetched', async () => {
+        createTestPinia()
+        const item = makeFullItem()
+        stubClient('getFeedItem', ok(item))
+        stubClient('getAdjacentFeedItems', ok({prev: null, next: null}))
+        stubClient('getItemLinks', err(500))
+        await prefetchItem(item.guid)
+        expect((await useItemStore().getFull(item.guid))?.encoded_content).toBe(item.encoded_content)
     })
 })

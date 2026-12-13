@@ -5,7 +5,7 @@ import {useRouter} from "vue-router";
 import {useFeedStore} from "../stores/feeds.ts";
 import {useFeedItemStore} from "../stores/feeditems.ts";
 import {prefetchItem, useItem} from "../composables/useItem.ts";
-import {safeLinkUrl, sanitizeHTML, useUnescapedHTML} from "../htmlproc.ts";
+import {followInternalLink, safeLinkUrl, sanitizeHTML, useUnescapedHTML} from "../htmlproc.ts";
 import AudioControls from "./AudioControls.vue";
 import TranscriptView from "./TranscriptView.vue";
 
@@ -20,12 +20,21 @@ const feedItemStore = useFeedItemStore()
 // The item and its neighbours, from the item store: fetched when online, and
 // whatever copy it holds otherwise (queued, downloaded, bookmarked or listed
 // items, the pinned ones with their content).
-const {item: feedItem, adjacent, adjacentGuids} = useItem(() => props.guid)
+const {item: feedItem, adjacent, adjacentGuids, linkedItem} = useItem(() => props.guid)
 const feed = computed(() => feedItem.value ? feedStore.getFeedById(feedItem.value.source_feed) : null)
 const transcriptOpen = ref(false)
 const titleLink = computed(() => safeLinkUrl(feedItem.value?.link))
-const descriptionHtml = computed(() => sanitizeHTML(feedItem.value?.description))
-const contentHtml = computed(() => sanitizeHTML(feedItem.value?.encoded_content))
+// Links to other items Iris holds open them here (#134); a link to this item still leads out.
+function internalLink(href: string) {
+    const guid = linkedItem(href)
+    return guid ? router.resolve({name: 'item', params: {guid}}).href : undefined
+}
+const descriptionHtml = computed(() => sanitizeHTML(feedItem.value?.description, {internalLink}))
+const contentHtml = computed(() => sanitizeHTML(feedItem.value?.encoded_content, {internalLink}))
+function onContentClick(event: MouseEvent) {
+    const path = followInternalLink(event)
+    if (path) void router.push(path)
+}
 useTitle(computed(() => feedItem.value ? `${feedItem.value.title} — Iris` : 'Iris'))
 
 // Opening a post reads it, once per visit. Through the store, so it leaves
@@ -104,7 +113,7 @@ watch(() => props.guid, () => {
 
     <hr>
 
-    <div v-show="!transcriptOpen">
+    <div v-show="!transcriptOpen" @click="onContentClick">
       <div v-if="!feedItem?.encoded_content" class="content feed-content" v-html="descriptionHtml" />
       <div class="content feed-content" v-html="contentHtml" />
     </div>

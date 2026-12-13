@@ -13,7 +13,22 @@ const SANITIZE_CONFIG = {
     FORBID_ATTR: ['autoplay'],
 }
 
+/** Set for the length of one `sanitizeHTML` call (DOMPurify's hooks are global; sanitizing is synchronous). */
+let internalLink: ((href: string) => string | undefined) | undefined
+
 DOMPurify.addHook('afterSanitizeAttributes', node => {
+    if (node.tagName === 'A') {
+        // Only this hook marks a link internal: a feed's own marker would make the router follow it.
+        node.removeAttribute(INTERNAL_LINK_ATTR)
+        const href = node.getAttribute('href')
+        const path = href && internalLink?.(href)
+        if (path) {
+            node.setAttribute('href', path)
+            node.setAttribute(INTERNAL_LINK_ATTR, '')
+            node.removeAttribute('target')
+        }
+        return
+    }
     if (node.tagName !== 'IFRAME') return
 
     const src = parseUrl(node.getAttribute('src') ?? '', location.href)
@@ -28,8 +43,33 @@ DOMPurify.addHook('afterSanitizeAttributes', node => {
 
 // Everything a feed supplies as HTML goes through this on its way to v-html: any feed can publish
 // markup, and a script running here would have the whole API of the logged-in session.
-export function sanitizeHTML(raw: string | null | undefined) {
-    return raw ? DOMPurify.sanitize(raw, SANITIZE_CONFIG) : ''
+//
+// `internalLink` maps a link's href (as published, maybe relative) to a path in the app, for links
+// to other items Iris holds (#134); those anchors get `data-iris-link`, for `followInternalLink`.
+export function sanitizeHTML(raw: string | null | undefined, options: {internalLink?: (href: string) => string | undefined} = {}) {
+    if (!raw) return ''
+    internalLink = options.internalLink
+    try {
+        return DOMPurify.sanitize(raw, SANITIZE_CONFIG)
+    } finally {
+        internalLink = undefined
+    }
+}
+
+const INTERNAL_LINK_ATTR = 'data-iris-link'
+
+/**
+ * For a click on content `sanitizeHTML` rewrote: the in-app path of the link
+ * clicked, to navigate with the router instead of loading the page again.
+ * Undefined for any other click, and for one meant for a new tab or window.
+ */
+export function followInternalLink(event: MouseEvent): string | undefined {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return undefined
+    const anchor = event.target instanceof Element ? event.target.closest(`a[${INTERNAL_LINK_ATTR}]`) : null
+    const path = anchor?.getAttribute('href')
+    if (!path) return undefined
+    event.preventDefault()
+    return path
 }
 
 // For a URL a feed supplies, bound to an href: Vue doesn't filter out javascript: URLs.

@@ -1,6 +1,6 @@
 import {afterEach, describe, expect, it, vi} from 'vitest'
 import {nextTick, ref} from 'vue'
-import {prefetchImagesFromHtml, safeLinkUrl, sanitizeHTML, useUnescapedHTML} from './htmlproc.ts'
+import {followInternalLink, prefetchImagesFromHtml, safeLinkUrl, sanitizeHTML, useUnescapedHTML} from './htmlproc.ts'
 
 describe('useUnescapedHTML', () => {
     it('decodes HTML entities to plain text', () => {
@@ -101,6 +101,48 @@ describe('sanitizeHTML', () => {
         ])('removes an iframe with %s', (_name, raw) => {
             expect(parse(raw).querySelector('iframe')).toBeNull()
         })
+    })
+})
+
+describe('internal links', () => {
+    const internalLink = (href: string) => href === 'https://example.com/a' ? '/subscriptions/item/a' : undefined
+
+    function parse(raw: string, options = {internalLink}) {
+        return new DOMParser().parseFromString(sanitizeHTML(raw, options), 'text/html').body
+    }
+
+    it('rewrites the links internalLink maps, marking them', () => {
+        const body = parse('<a id="a" href="https://example.com/a" target="_blank">a</a><a id="b" href="https://example.com/b">b</a>')
+        const a = body.querySelector('#a')!
+        expect(a.getAttribute('href')).toBe('/subscriptions/item/a')
+        expect(a.hasAttribute('data-iris-link')).toBe(true)
+        expect(a.hasAttribute('target')).toBe(false)
+        expect(body.querySelector('#b')!.getAttribute('href')).toBe('https://example.com/b')
+        expect(body.querySelector('#b')!.hasAttribute('data-iris-link')).toBe(false)
+    })
+
+    it('applies only to the call it is given to', () => {
+        parse('<a href="https://example.com/a">a</a>')
+        expect(sanitizeHTML('<a href="https://example.com/a">a</a>')).not.toContain('/subscriptions/item/a')
+    })
+
+    it('drops a data-iris-link the feed published', () => {
+        const body = parse('<a data-iris-link href="https://evil.com">x</a>', {internalLink: () => undefined})
+        expect(body.querySelector('a')!.hasAttribute('data-iris-link')).toBe(false)
+    })
+
+    it('followInternalLink takes plain clicks on marked links only', () => {
+        const container = document.createElement('div')
+        container.innerHTML = sanitizeHTML('<a href="https://example.com/a"><b>a</b></a><a href="https://example.com/b">b</a>', {internalLink})
+        const click = (target: Element, init: MouseEventInit = {}) => {
+            let path: string | undefined
+            container.addEventListener('click', e => { path = followInternalLink(e) }, {once: true})
+            target.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true, button: 0, ...init}))
+            return path
+        }
+        expect(click(container.querySelector('b')!)).toBe('/subscriptions/item/a')
+        expect(click(container.querySelector('b')!, {ctrlKey: true})).toBeUndefined()
+        expect(click(container.querySelectorAll('a')[1])).toBeUndefined()
     })
 })
 

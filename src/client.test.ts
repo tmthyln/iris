@@ -111,6 +111,13 @@ describe('feed items', () => {
         expect(calls[0].url.pathname).toBe('/api/feeditem/item-1/adjacent')
         expect(result.ok && result.data).toEqual({prev: null, next: null})
     })
+
+    it('getItemLinks → GET /api/feeditem/:guid/links, encoding the GUID', async () => {
+        const calls = stubFetch({links: {'example.com/a': 'a'}})
+        const result = await client.getItemLinks('https://example.com/b?p=1')
+        expect(calls[0].url.pathname).toBe('/api/feeditem/https%3A%2F%2Fexample.com%2Fb%3Fp%3D1/links')
+        expect(result.ok && result.data).toEqual({links: {'example.com/a': 'a'}})
+    })
 })
 
 describe('queue', () => {

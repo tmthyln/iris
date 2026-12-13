@@ -945,6 +945,47 @@ describe('GET /api/feeditem/:guid/adjacent', () => {
     })
 })
 
+describe('GET /api/feeditem/:guid/links', () => {
+    const post = (n: number) => `https://www.johndcook.com/blog/2026/12/0${n}/post-${n}/`
+
+    test('maps the links to items Iris holds, but not the item itself', async () => {
+        await seedFeed({guid: 'cook'})
+        await seedFeed({guid: 'aggregator'})
+        await seedFeedItem('cook', {guid: 'cook-1', link: post(1)})
+        await seedFeedItem('cook', {guid: 'https://www.johndcook.com/blog/?p=2', link: post(2)})
+        await seedFeedItem('aggregator', {guid: 'copy-of-2', link: post(2)})
+        await seedFeedItem('aggregator', {guid: 'copy-of-3', link: post(3)})
+        await seedFeedItem('cook', {
+            guid: 'cook-4',
+            link: post(4),
+            description: '<a href="/blog/2026/12/01/post-1">relative</a>',
+            encoded_content: `
+                <a href="http://johndcook.com/blog/2026/12/02/post-2?utm_source=rss#more">two</a>
+                <a href="https://www.johndcook.com/blog/?p=2">by guid</a>
+                <a href='${post(3)}'>a copy elsewhere</a>
+                <a href="${post(4)}#top">itself</a>
+                <a href="https://www.johndcook.com/blog/1999/old/">not held</a>
+                <a href="mailto:someone@example.com">mail</a>`,
+        })
+        await seedFeedItem('aggregator', {guid: 'copy-of-4', link: post(4)})
+        const {env} = testEnv()
+
+        const {links} = await read<{links: Record<string, string>}>(await app.request('/api/feeditem/cook-4/links', {}, env))
+        expect(links).toEqual({
+            'johndcook.com/blog/2026/12/01/post-1': 'cook-1',
+            // Both feeds hold post 2: the item's own feed wins.
+            'johndcook.com/blog/2026/12/02/post-2': 'https://www.johndcook.com/blog/?p=2',
+            'johndcook.com/blog?p=2': 'https://www.johndcook.com/blog/?p=2',
+            'johndcook.com/blog/2026/12/03/post-3': 'copy-of-3',
+        })
+    })
+
+    test('answers 404 for an unknown item', async () => {
+        const {env} = testEnv()
+        await expectError(await app.request('/api/feeditem/nope/links', {}, env), 404, 'No feed item found with guid: nope')
+    })
+})
+
 describe('PATCH /api/feeditem/:guid', () => {
     test('validates the body', async () => {
         const {env} = testEnv()

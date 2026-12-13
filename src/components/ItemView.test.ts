@@ -9,12 +9,13 @@ import {useItemStore} from '../stores/items.ts'
 
 afterEach(() => vi.restoreAllMocks())
 
-function setup({feedOverrides = {}, itemOverrides = {}, adjacent = {prev: null as ReturnType<typeof makeItem> | null, next: null as ReturnType<typeof makeItem> | null}} = {}) {
+function setup({feedOverrides = {}, itemOverrides = {}, links = {} as Record<string, string>, adjacent = {prev: null as ReturnType<typeof makeItem> | null, next: null as ReturnType<typeof makeItem> | null}} = {}) {
     const feed = makeFeed(feedOverrides)
     const item = makeFullItem({source_feed: feed.guid, ...itemOverrides})
     stubClient('getFeeds', ok([feed]))
     stubClient('getFeedItem', ok(item))
     stubClient('getAdjacentFeedItems', ok(adjacent))
+    stubClient('getItemLinks', ok({links}))
     return {feed, item}
 }
 
@@ -209,5 +210,46 @@ describe('offline', () => {
         useItemStore().upsert([item])
         await flushPromises()
         expect(wrapper.find('h1').text()).toBe('A Saved Post')
+    })
+})
+
+describe('links to other items', () => {
+    const content = `
+        <a id="other" href="/posts/2/">another post</a>
+        <a id="held" href="https://www.example.com/posts/3">a post the app holds</a>
+        <a id="self" href="https://example.com/posts/1#top">this post</a>
+        <a id="out" href="https://elsewhere.com/" target="_blank">elsewhere</a>`
+
+    async function mountLinking() {
+        const {item} = setup({
+            itemOverrides: {guid: 'post-1', link: 'https://example.com/posts/1', encoded_content: content},
+            links: {'example.com/posts/2': 'post-2'},
+        })
+        // Held before the page opens, as an item on a list the user came from is.
+        const pinia = createPinia()
+        setActivePinia(pinia)
+        useItemStore().upsert([makeItem({guid: 'post-3', link: 'https://example.com/posts/3/'})])
+        const mounted = await mountApp(ItemView, {props: {guid: item.guid}}, {pinia})
+        await flushPromises()
+        return mounted
+    }
+
+    it('open in the app, from the API or the items held, leaving the item itself and others out', async () => {
+        const {wrapper} = await mountLinking()
+
+        expect(wrapper.find('#other').attributes('href')).toBe('/subscriptions/item/post-2')
+        expect(wrapper.find('#held').attributes('href')).toBe('/subscriptions/item/post-3')
+        expect(wrapper.find('#self').attributes('href')).toBe('https://example.com/posts/1#top')
+        expect(wrapper.find('#out').attributes('href')).toBe('https://elsewhere.com/')
+        expect(client.getItemLinks).toHaveBeenCalledWith('post-1')
+    })
+
+    it('navigate with the router on a click', async () => {
+        const {wrapper, router} = await mountLinking()
+        stubClient('getFeedItem', ok(makeFullItem({guid: 'post-2'})))
+
+        await wrapper.find('#other').trigger('click')
+        await flushPromises()
+        expect(router.currentRoute.value.fullPath).toBe('/subscriptions/item/post-2')
     })
 })

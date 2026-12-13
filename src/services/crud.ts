@@ -31,6 +31,22 @@ export async function getAdjacentFeedItems(db: D1Database, guid: string) {
     }
 }
 
+/**
+ * The items whose `link` or GUID is one of these URLs, for resolving links
+ * between items (#134). The URLs go in as one JSON array, since D1 binds at
+ * most 100 parameters to a statement; both lookups use an index.
+ */
+export async function getFeedItemsByUrls(db: D1Database, urls: string[]) {
+    if (!urls.length) return []
+    const {results} = await db
+        .prepare(`SELECT guid, link, source_feed FROM feed_item
+            WHERE link IN (SELECT value FROM json_each(?1)) OR guid IN (SELECT value FROM json_each(?1))
+            ORDER BY date DESC`)
+        .bind(JSON.stringify(urls))
+        .all<{guid: string, link: string, source_feed: string}>()
+    return results
+}
+
 export interface SearchFeedItemsOptions {
     limit?: number
     offset?: number

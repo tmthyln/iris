@@ -58,6 +58,7 @@ import {fanOutPushWithContext, loadPushFanOutContext} from "./utils/push";
 import {getQueue} from "./queue";
 import {failIfOrphaned, servePinnedAudio, TRANSCRIPT_DEFAULT_MODEL, transcriptInstanceId, type TranscribeParams} from "./transcription";
 import {dispatchTasks} from "./tasks";
+import {findLinkedItems} from "./links";
 import {decodeCursor} from './utils/cursor'
 import {apiError, jsonBody, queryParams} from './validation'
 import {
@@ -439,6 +440,13 @@ const feedItemRoutes = new Hono<Bindings>()
             prev: prev ? toClientItemPreview(prev) : null,
             next: next ? toClientItemPreview(next) : null,
         }, 200)
+    })
+    // Which of the item's links are other items, to open them in the app (#134).
+    .get('/feeditem/:guid/links', async (c) => {
+        const guid = c.req.param('guid')
+        const feedItem = await ServerFeedItem.get(c.env.DB, guid)
+        if (!feedItem) return apiError(c, 404, `No feed item found with guid: ${guid}`)
+        return c.json({links: await findLinkedItems(c.env.DB, feedItem)}, 200)
     })
     .patch('/feeditem/:guid', jsonBody(ItemPatchSchema, {entity: 'feed item'}), async (c) => {
         const guid = c.req.param('guid')

@@ -72,6 +72,7 @@ describe('responses match their schemas', () => {
             z.strictObject({prev: FeedItemPreviewSchema.nullable(), next: FeedItemPreviewSchema.nullable()}),
             await send('/api/feeditem/ep-2/adjacent'),
         )
+        conforms(z.strictObject({links: z.record(z.string(), z.string())}), await send('/api/feeditem/ep-1/links'))
         conforms(z.strictObject({updated_at: z.string()}), await send('/api/feeditem/ep-1', {method: 'PATCH', body: JSON.stringify({progress: 0.25})}))
     })
 

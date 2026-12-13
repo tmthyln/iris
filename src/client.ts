@@ -234,6 +234,10 @@ const client = {
     getAdjacentFeedItems(itemGuid: string) {
         return request(o => rpc.api.feeditem[':guid'].adjacent.$get({param: {guid: param(itemGuid)}}, o))
     },
+    /** Which of an item's links are other items: their `linkKey`s (src/lib/links.ts) mapped to GUIDs. */
+    getItemLinks(itemGuid: string) {
+        return request(o => rpc.api.feeditem[':guid'].links.$get({param: {guid: param(itemGuid)}}, o))
+    },
     async getFeedItems({bookmarked, stream, limit, cursor}: GetFeedItemsOptions = {}) {
         return asPage(await request(o => rpc.api.feeditem.$get({query: {bookmarked: bookmarked || undefined, stream, limit, cursor: cursor ?? undefined}}, o)))
     },
