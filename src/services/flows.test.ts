@@ -146,6 +146,7 @@ import {env} from 'cloudflare:workers'
 import {afterEach, beforeEach, vi} from 'vitest'
 import {fetchArchiveSnapshot, planFeedArchives, refreshFeed} from './flows'
 import {sha256Encode} from './utils/files'
+import {ServerFeed, ServerFeedSource} from './models'
 import {
     buildRss,
     countRows,
@@ -160,7 +161,7 @@ import {
     type RssItemSpec,
 } from './testing/fixtures'
 
-import {setFeedItemSummary} from './crud'
+import {setFeedItemSummary, updateFeed} from './crud'
 import {summarySourceHash} from './summary'
 
 const db = env.DB
@@ -471,6 +472,221 @@ describe('refreshFeed', () => {
             expect(send).not.toHaveBeenCalled()
         })
     })
+
+    describe('feed and source freshness', () => {
+        function rssAt(date: string, items: RssItemSpec[], spec: {title?: string, description?: string} = {}) {
+            return new Response(buildRss({title: spec.title ?? 'Feed A', guid: 'feed-a', description: spec.description, items}), {
+                headers: {'content-type': 'application/rss+xml', date},
+            })
+        }
+
+        afterEach(() => {
+            vi.useRealTimers()
+        })
+
+        /** Refreshes with the clock at `iso` (only Date is faked, so D1 and fetch run as usual). */
+        async function refreshAt(iso: string, response: Response | (() => Response)) {
+            vi.unstubAllGlobals()
+            mockFetch({[SOURCE_URL]: response})
+            vi.useFakeTimers({toFake: ['Date']})
+            vi.setSystemTime(new Date(iso))
+            try {
+                await refreshFeed('feed-a', testEnv().env)
+            } finally {
+                vi.useRealTimers()
+            }
+        }
+
+        test('records when each source was fetched, and when it last had new items', async () => {
+            await seedFeed({guid: 'feed-a'})
+            await seedFeedSource('feed-a', {feed_url: SOURCE_URL, last_fetched: '2023-06-01T00:00:00.000Z', last_updated: '2023-06-01T00:00:00.000Z'})
+            const items = [{guid: 'ep-1', title: 'Episode 1', pubDate: pubDate(1)}]
+
+            await refreshAt('2025-01-01T00:00:00.000Z', rssAt('Mon, 01 Jan 2024 00:00:00 GMT', items))
+            expect(await ServerFeedSource.get(db, SOURCE_URL)).toMatchObject({
+                // our clock, not the (here a year old, as from a CDN cache) Date header
+                last_fetched: new Date('2025-01-01T00:00:00Z'),
+                last_updated: new Date('2025-01-01T00:00:00Z'),
+            })
+
+            // same content a day later: fetched, but not updated
+            await refreshAt('2025-01-02T00:00:00.000Z', rssAt('Tue, 02 Jan 2024 00:00:00 GMT', items))
+            expect(await ServerFeedSource.get(db, SOURCE_URL)).toMatchObject({
+                last_fetched: new Date('2025-01-02T00:00:00Z'),
+                last_updated: new Date('2025-01-01T00:00:00Z'),
+            })
+
+            // a failed fetch changes neither
+            await refreshAt('2025-01-03T00:00:00.000Z', new Response('nope', {status: 500}))
+            expect(await ServerFeedSource.get(db, SOURCE_URL)).toMatchObject({
+                last_fetched: new Date('2025-01-02T00:00:00Z'),
+                last_updated: new Date('2025-01-01T00:00:00Z'),
+            })
+
+            // a new item does
+            await refreshAt('2025-01-04T00:00:00.000Z', rssAt('Sat, 04 Jan 2025 00:00:00 GMT', [...items, {guid: 'ep-2', title: 'Episode 2', pubDate: pubDate(2)}]))
+            expect(await ServerFeedSource.get(db, SOURCE_URL)).toMatchObject({
+                last_fetched: new Date('2025-01-04T00:00:00Z'),
+                last_updated: new Date('2025-01-04T00:00:00Z'),
+            })
+        })
+
+        test('a file that differs without new or changed items is not new content', async () => {
+            await seedFeed({guid: 'feed-a', title: 'Feed A', description: 'Feed A description', link: 'https://example.com', update_frequency: 3, last_updated: '2023-01-01T00:00:00.000Z'})
+            await seedFeedSource('feed-a', {feed_url: SOURCE_URL, last_updated: '2023-06-01T00:00:00.000Z'})
+            await seedFeedItem('feed-a', {guid: 'ep-1', date: dateAt(1)})
+            const items = [{guid: 'ep-1', title: 'Episode 1', pubDate: pubDate(1)}]
+            const prepare = vi.spyOn(db, 'prepare')
+
+            // a per-request <lastBuildDate> makes every file different
+            const body = buildRss({title: 'Feed A', guid: 'feed-a', items}).replace('<channel>', '<channel><lastBuildDate>Wed, 01 Jan 2025 00:00:00 GMT</lastBuildDate>')
+            await refreshAt('2025-01-01T00:00:00.000Z', new Response(body, {headers: {'content-type': 'application/rss+xml'}}))
+
+            expect((await ServerFeedSource.get(db, SOURCE_URL))!.last_updated).toEqual(new Date('2023-06-01T00:00:00Z'))
+            expect(await ServerFeed.get(db, 'feed-a')).toMatchObject({update_frequency: 3, last_updated: new Date('2023-01-01T00:00:00Z')})
+            // nothing about the feed changed, so it (and with it its search row) is not rewritten
+            const statements = prepare.mock.calls.map(([sql]) => sql)
+            expect(statements.filter(sql => /UPDATE feed SET/.test(sql))).toEqual([])
+        })
+
+        test('applies a renamed channel even when its items are unchanged', async () => {
+            await seedFeed({guid: 'feed-a', title: 'Old name'})
+            await seedFeedSource('feed-a', {feed_url: SOURCE_URL})
+            await seedFeedItem('feed-a', {guid: 'ep-1', date: dateAt(1)})
+
+            await refreshAt('2025-01-01T00:00:00.000Z', rssAt('Wed, 01 Jan 2025 00:00:00 GMT', [{guid: 'ep-1', title: 'Episode 1', pubDate: pubDate(1)}], {title: 'New name'}))
+
+            expect((await ServerFeed.get(db, 'feed-a'))!.title).toBe('New name')
+        })
+
+        test('takes the metadata from the source at the feed\'s own URL, not a mirror', async () => {
+            await seedFeed({guid: 'feed-a', title: 'Old name', source_url: SOURCE_URL})
+            // the mirror's URL sorts first, so only the feed's own URL can put the canonical source first
+            await seedFeedSource('feed-a', {feed_url: SOURCE_URL})
+            await seedFeedSource('feed-a', {feed_url: 'https://a-mirror.example.com/feed.xml'})
+            mockFetch({
+                [SOURCE_URL]: rssResponse([{guid: 'ep-1', title: 'Episode 1', pubDate: pubDate(1)}], 'Canonical name'),
+                'https://a-mirror.example.com/feed.xml': rssResponse([{guid: 'ep-2', title: 'Episode 2', pubDate: pubDate(2)}], 'Mirror name'),
+            })
+
+            await refreshFeed('feed-a', testEnv().env)
+
+            expect((await ServerFeed.get(db, 'feed-a'))!.title).toBe('Canonical name')
+        })
+
+        test('leaves the metadata alone while the metadata source is unchanged', async () => {
+            await seedFeed({guid: 'feed-a', title: 'Canonical name', source_url: SOURCE_URL})
+            await seedFeedSource('feed-a', {feed_url: SOURCE_URL})
+            await seedFeedSource('feed-a', {feed_url: 'https://a-mirror.example.com/feed.xml'})
+            const canonical = buildRss({title: 'Canonical name', guid: 'feed-a', items: [{guid: 'ep-1', title: 'Episode 1', pubDate: pubDate(1)}]})
+            mockFetch({
+                [SOURCE_URL]: () => new Response(canonical),
+                'https://a-mirror.example.com/feed.xml': rssResponse([{guid: 'ep-1', title: 'Episode 1', pubDate: pubDate(1)}], 'Mirror name'),
+            })
+            await refreshFeed('feed-a', testEnv().env)
+
+            // the mirror brings a new item; the canonical file is the same as before
+            vi.unstubAllGlobals()
+            mockFetch({
+                [SOURCE_URL]: () => new Response(canonical),
+                'https://a-mirror.example.com/feed.xml': rssResponse([{guid: 'ep-2', title: 'Episode 2', pubDate: pubDate(2)}], 'Mirror name'),
+            })
+            await refreshFeed('feed-a', testEnv().env)
+
+            expect((await ServerFeed.get(db, 'feed-a'))!.title).toBe('Canonical name')
+            expect(await countRows('feed_item')).toBe(2)
+        })
+
+        test('updates the feed metadata the publisher changed, keeping what the user set', async () => {
+            await seedFeed({guid: 'feed-a', title: 'Old name', description: 'Old description', alias: 'Mine', categories: 'news', notify_enabled: true})
+            await seedFeedSource('feed-a', {feed_url: SOURCE_URL})
+            mockFetch({[SOURCE_URL]: rssAt('Mon, 01 Jan 2024 00:00:00 GMT', [{guid: 'ep-1', title: 'Episode 1', pubDate: pubDate(1)}], {title: 'New name', description: 'New description'})})
+            const {env: testEnvironment} = testEnv()
+
+            await refreshFeed('feed-a', testEnvironment)
+
+            expect(await ServerFeed.get(db, 'feed-a')).toMatchObject({
+                title: 'New name',
+                description: 'New description',
+                alias: 'Mine',
+                categories: ['news'],
+                notify_enabled: true,
+            })
+            const search = await db.prepare('SELECT title FROM text_search WHERE guid = ?').bind('feed-a').first<{title: string}>()
+            expect(search?.title).toBe('New name')
+        })
+
+        test('does not write back an alias changed while the refresh ran', async () => {
+            await seedFeed({guid: 'feed-a', alias: 'Before'})
+            await seedFeedSource('feed-a', {feed_url: SOURCE_URL})
+            mockFetch(async () => {
+                // the user renames the feed while the source is being fetched
+                await updateFeed(db, 'feed-a', {alias: 'During'})
+                return rssAt('Mon, 01 Jan 2024 00:00:00 GMT', [{guid: 'ep-1', title: 'Episode 1', pubDate: pubDate(1)}], {title: 'New name'})
+            })
+            const {env: testEnvironment} = testEnv()
+
+            await refreshFeed('feed-a', testEnvironment)
+
+            expect(await ServerFeed.get(db, 'feed-a')).toMatchObject({title: 'New name', alias: 'During'})
+        })
+
+        test('sets last_updated to the newest item date, not the refresh time', async () => {
+            await seedFeed({guid: 'feed-a', last_updated: '2023-01-01T00:00:00.000Z'})
+            await seedFeedSource('feed-a', {feed_url: SOURCE_URL})
+            mockFetch({[SOURCE_URL]: rssResponse([
+                {guid: 'ep-1', title: 'Episode 1', pubDate: pubDate(1)},
+                {guid: 'ep-2', title: 'Episode 2', pubDate: pubDate(5)},
+            ])})
+            const {env: testEnvironment} = testEnv()
+
+            await refreshFeed('feed-a', testEnvironment)
+
+            expect((await ServerFeed.get(db, 'feed-a'))!.last_updated).toEqual(new Date(dateAt(5)))
+        })
+
+        test('leaves items dated in the future out of last_updated', async () => {
+            await seedFeed({guid: 'feed-a', last_updated: '2023-01-01T00:00:00.000Z'})
+            await seedFeedSource('feed-a', {feed_url: SOURCE_URL})
+
+            // ep-2 is scheduled two days after the refresh
+            await refreshAt(dateAt(3), rssResponse([
+                {guid: 'ep-1', title: 'Episode 1', pubDate: pubDate(1)},
+                {guid: 'ep-2', title: 'Episode 2', pubDate: pubDate(5)},
+            ]))
+
+            expect((await ServerFeed.get(db, 'feed-a'))!.last_updated).toEqual(new Date(dateAt(1)))
+            expect(await countRows('feed_item')).toBe(2)
+        })
+
+        test('survives a source with an unparseable Date header', async () => {
+            await seedFeed({guid: 'feed-a'})
+            await seedFeedSource('feed-a', {feed_url: SOURCE_URL})
+            mockFetch({[SOURCE_URL]: rssAt('not a date', [{guid: 'ep-1', title: 'Episode 1', pubDate: pubDate(1)}])})
+            const {env: testEnvironment} = testEnv()
+
+            await refreshFeed('feed-a', testEnvironment)
+
+            expect(await countRows('feed_item')).toBe(1)
+            const source = await ServerFeedSource.get(db, SOURCE_URL)
+            expect(Math.abs(source!.last_fetched.getTime() - Date.now())).toBeLessThan(60_000)
+        })
+
+        test('recomputes the update frequency from the stored items', async () => {
+            await seedFeed({guid: 'feed-a', update_frequency: null})
+            await seedFeedSource('feed-a', {feed_url: SOURCE_URL})
+            mockFetch({[SOURCE_URL]: rssResponse([
+                {guid: 'ep-1', title: 'Episode 1', pubDate: pubDate(0)},
+                {guid: 'ep-2', title: 'Episode 2', pubDate: pubDate(7)},
+                {guid: 'ep-3', title: 'Episode 3', pubDate: pubDate(14)},
+            ])})
+            const {env: testEnvironment} = testEnv()
+
+            await refreshFeed('feed-a', testEnvironment)
+
+            expect((await ServerFeed.get(db, 'feed-a'))!.update_frequency).toBeCloseTo(7)
+        })
+    })
 })
 
 describe('planFeedArchives', () => {
@@ -642,6 +858,20 @@ describe('fetchArchiveSnapshot', () => {
         await fetchArchiveSnapshot(task, testEnvironment)
 
         expect(fetchMock).not.toHaveBeenCalled()
+    })
+
+    test('recomputes the update frequency when the snapshot adds items', async () => {
+        await seedFeed({guid: 'feed-a', update_frequency: null})
+        await seedFeedItem('feed-a', {guid: 'ep-3', date: dateAt(20)})
+        mockFetch({[SNAPSHOT_URL]: new Response(snapshotRss([
+            {guid: 'ep-1', title: 'Episode 1', pubDate: pubDate(0)},
+            {guid: 'ep-2', title: 'Episode 2', pubDate: pubDate(10)},
+        ]))})
+        const {env: testEnvironment} = testEnv()
+
+        await fetchArchiveSnapshot(task, testEnvironment)
+
+        expect((await ServerFeed.get(db, 'feed-a'))!.update_frequency).toBeCloseTo(10)
     })
 
     test('gives up when the snapshot cannot be fetched, is not ok, or is not RSS', async () => {

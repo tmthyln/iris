@@ -52,7 +52,7 @@ describe('fetchRssFile', () => {
             status: 'success',
             content: RSS,
             metadata: {
-                timestamp: 'Mon, 01 Jan 2024 00:00:00 GMT',
+                timestamp: '2024-01-01T00:00:00.000Z',
                 requestUrl: FEED_URL,
                 sha256Hash: await sha256Encode(RSS),
             },
@@ -70,8 +70,19 @@ describe('fetchRssFile', () => {
 
         expect(result.status).toBe('success')
         if (result.status === 'success') {
-            expect(result.metadata.timestamp).toEqual(expect.any(String))
-            expect(result.metadata.timestamp.length).toBeGreaterThan(0)
+            expect(Math.abs(new Date(result.metadata.timestamp).getTime() - Date.now())).toBeLessThan(60_000)
+        }
+    })
+
+    test('falls back to the current time when the date header is unparseable', async () => {
+        mockFetch({[FEED_URL]: new Response(RSS, {headers: {date: 'yesterday-ish'}})})
+
+        const result = await fetchRssFile(FEED_URL)
+
+        expect(result.status).toBe('success')
+        if (result.status === 'success') {
+            expect(result.metadata.timestamp).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/)
+            expect(Math.abs(new Date(result.metadata.timestamp).getTime() - Date.now())).toBeLessThan(60_000)
         }
     })
 

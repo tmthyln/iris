@@ -31,6 +31,7 @@ import {
     touchPushSubscription,
     updateFeed,
     updateFeedItem,
+    updateFeedUpdateFrequency,
     updateTranscriptStatus,
     upsertPushSubscription,
 } from './crud'
@@ -505,6 +506,73 @@ describe('getFeedMaxItemDate', () => {
  * getFeedItemFingerprintsByGuids
  *****************************************************************************/
 
+describe('updateFeedUpdateFrequency', () => {
+    const HOUR = 1 / 24
+
+    /** Seed items for feed-a dated at the given day offsets (fractions allowed) from 2024-01-01. */
+    async function seedDays(days: (number | null)[], feedGuid = 'feed-a') {
+        for (const day of days) {
+            const date = day === null ? null : new Date(Date.UTC(2024, 0, 1) + day * 24 * 60 * 60 * 1000).toISOString()
+            await seedFeedItem(feedGuid, {date})
+        }
+    }
+
+    async function frequency(feedGuid = 'feed-a') {
+        await updateFeedUpdateFrequency(db, feedGuid)
+        return (await ServerFeed.get(db, feedGuid))!.update_frequency
+    }
+
+    test('is the median gap in days between posts', async () => {
+        await seedFeed({guid: 'feed-a'})
+        // gaps 7, 7, 1, 7, 30: median 7, where the mean would be 10.4
+        await seedDays([0, 7, 14, 15, 22, 52])
+
+        expect(await frequency()).toBeCloseTo(7)
+    })
+
+    test('averages the middle two gaps of an even count', async () => {
+        await seedFeed({guid: 'feed-a'})
+        await seedDays([0, 2, 6, 12, 20])   // gaps 2, 4, 6, 8
+
+        expect(await frequency()).toBeCloseTo(5)
+    })
+
+    test('counts posts less than an hour apart as one update', async () => {
+        await seedFeed({guid: 'feed-a'})
+        // three weekly drops of three items each, minutes apart
+        await seedDays([0, 0.01, 0.02, 7, 7.01, 7.02, 14, 14.01, 14.02])
+
+        expect(await frequency()).toBeCloseTo(7 - 0.02)
+    })
+
+    test('reports sub-day frequencies in fractions of a day', async () => {
+        await seedFeed({guid: 'feed-a'})
+        await seedDays([0, 3 * HOUR, 6 * HOUR, 9 * HOUR])
+
+        expect(await frequency()).toBeCloseTo(3 * HOUR)
+    })
+
+    test('only looks at the newest 21 dated items, ignoring undated and future ones', async () => {
+        await seedFeed({guid: 'feed-a'})
+        // an old monthly era, then 21 daily posts, plus noise that must not count
+        await seedDays([-300, -270, -240, -210, -180, -150, -120, -90, -60, -30])
+        await seedDays(Array.from({length: 21}, (_, i) => i))
+        await seedDays([null, null, 365 * 50])
+
+        expect(await frequency()).toBeCloseTo(1)
+    })
+
+    test('is null with fewer than two separate updates, and only reads its own feed', async () => {
+        await seedFeed({guid: 'feed-a', update_frequency: 4})
+        await seedFeed({guid: 'feed-b'})
+        await seedDays([0, 0.001])
+        await seedDays([0, 10, 20], 'feed-b')
+
+        expect(await frequency('feed-a')).toBeNull()
+        expect(await frequency('feed-b')).toBeCloseTo(10)
+    })
+})
+
 describe('getFeedItemFingerprintsByGuids', () => {
     test('returns an empty map for no guids without touching the database', async () => {
         const prepare = vi.spyOn(db, 'prepare')
@@ -789,7 +857,7 @@ describe('createFeed', () => {
             active: true,
             image_src: 'https://example.com/cover.jpg',
             image_alt: 'Cover',
-            update_frequency: 1,
+            update_frequency: null,
             link: 'https://example.com',
             categories: [],
             notify_enabled: false,

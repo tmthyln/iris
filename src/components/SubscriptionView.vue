@@ -5,6 +5,7 @@ import {computed, nextTick, ref, watch} from "vue";
 import {useIntersectionObserver, useSessionStorage, useTitle} from "@vueuse/core";
 import {safeLinkUrl, useUnescapedHTML} from "../htmlproc.ts";
 import {useFeedItemsList} from "../composables/useItemLists.ts";
+import {formatUpdateFrequency} from "../format.ts";
 
 const props = defineProps<{
     guid: string,
@@ -12,6 +13,7 @@ const props = defineProps<{
 
 const feedStore = useFeedStore();
 const feed = computed(() => feedStore.getFeedById(props.guid))
+const updateFrequency = computed(() => formatUpdateFrequency(feed.value?.update_frequency ?? null))
 const displayName = computed(() => feed.value ? (feed.value.alias || feed.value.title) : '')
 const feedLink = computed(() => safeLinkUrl(feed.value?.link))
 useTitle(computed(() => feed.value ? `${displayName.value} — Iris` : 'Iris'))
@@ -223,10 +225,8 @@ useIntersectionObserver(loadMoreSentinel, ([entry]) => {
         </div>
       </div>
 
-      <div class="mt-5">
-        <em>
-          Updates about once every {{ feed.update_frequency }} day{{ feed.update_frequency === 1 ? '' : 's' }}.
-        </em>
+      <div v-if="updateFrequency" class="mt-5">
+        <em>Updates {{ updateFrequency }}.</em>
       </div>
 
       <label class="mt-4 is-flex is-align-items-center" style="gap: 0.5rem; cursor: pointer; user-select: none;">

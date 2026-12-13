@@ -8,9 +8,12 @@ import {
     getFeedItemFingerprintsByGuids,
     getFeedMaxItemDate,
     getUpdatableFeedSources,
+    updateFeedChannelMetadata,
+    updateFeedUpdateFrequency,
+    type FeedChannelMetadata,
     type FeedItemFingerprint,
 } from "./crud";
-import {computeFeedItemContentHash, fetchRssFile, parseRssText, sha256Encode} from "./utils/files";
+import {computeFeedItemContentHash, fetchRssFile, parseRssText, sha256Encode, type ChannelData} from "./utils/files";
 import {fetchArchiveList, waybackSnapshotUrl} from "./utils/wayback";
 import {fanOutPushWithContext, loadPushFanOutContext, type PushFanOutContext, type PushNotificationPayload} from "./utils/push";
 import type {FetchArchiveSnapshotTask} from "./types";
@@ -67,16 +70,32 @@ export async function refreshFeed(feedGuid: string, env: Env, ctx?: ExecutionCon
     // Fetched lazily on the first feed source that produces notifiable items.
     let pushContext: PushFanOutContext | null | undefined
 
+    // The feed's metadata comes from one source only, the first in
+    // getUpdatableFeedSources' order that answers, so two sources that
+    // disagree (the same feed added by two URLs) can't flip it back and forth.
+    // Null while that source's file is unchanged.
+    let metadataChannel: ChannelData | null = null
+    let metadataSourceAnswered = false
+    // Whether any source brought an item that was not stored, or changed one.
+    let contentChanged = false
+
     for (const feedSource of feedSources) {
         const fetchResult = await fetchRssFile(feedSource.feed_url)
         if (fetchResult.status === 'error') {
             // unable to fetch result from url, or content is not parseable
             continue
         }
+        // Our clock, not the response's Date header: a CDN-cached response
+        // carries the time the origin produced it, possibly hours ago.
+        const fetchedAt = new Date()
+        feedSource.last_fetched = fetchedAt
+        const isMetadataSource = !metadataSourceAnswered
+        metadataSourceAnswered = true
 
         const existingFeedFile = await ServerFeedFile.getByContentHash(db, fetchResult.metadata.sha256Hash)
         if (existingFeedFile) {
             // exact file has been retrieved before, this source has no updates
+            await feedSource.persistTo(db)
             continue
         }
 
@@ -84,9 +103,8 @@ export async function refreshFeed(feedGuid: string, env: Env, ctx?: ExecutionCon
         const feedFile = await createFeedFile(feedSource, fetchResult)
         await feedFile.persistTo(db, cache_bucket)
 
-        const {items} = parseRssText(fetchResult.content)
-
-        // TODO update feed metadata, description, etc from channel
+        const {channel, items} = parseRssText(fetchResult.content)
+        if (isMetadataSource) metadataChannel = channel
 
         const fingerprints = await getFeedItemFingerprintsByGuids(
             db, feedGuid, items.map(i => i.guid),
@@ -104,6 +122,19 @@ export async function refreshFeed(feedGuid: string, env: Env, ctx?: ExecutionCon
             })
             return {item, content_hash, itemDate, kind}
         }))
+
+        // last_updated is when this source last brought new or changed items.
+        // A new file alone doesn't count: many publishers bump <lastBuildDate>
+        // (or stitch in other ads) on every request, so most fetches differ.
+        const sourceChanged = classified.some(({content_hash, item}) => {
+            const existing = fingerprints.get(item.guid)
+            return !existing || (existing.content_hash !== null && existing.content_hash !== content_hash)
+        })
+        if (sourceChanged) {
+            feedSource.last_updated = fetchedAt
+            contentChanged = true
+        }
+        await feedSource.persistTo(db)
 
         // persist items (existing behavior preserved)
         await Promise.allSettled(classified.map(async ({item, content_hash}) => {
@@ -152,6 +183,62 @@ export async function refreshFeed(feedGuid: string, env: Env, ctx?: ExecutionCon
             }
         }
     }
+
+    const patch = metadataChannel ? changedMetadata(feed, channelMetadata(metadataChannel)) : {}
+    if (contentChanged) {
+        // When the feed last posted, not the channel's <lastBuildDate>
+        // (bumped per request by some publishers, absent in others). Items
+        // dated in the future (scheduled, or misdated) haven't been posted yet.
+        const lastPosted = await getFeedMaxItemDate(db, feedGuid, {notAfter: new Date()})
+        if (lastPosted && lastPosted.getTime() !== feed.last_updated.getTime()) patch.last_updated = lastPosted
+    }
+    await updateFeedChannelMetadata(db, feed.guid, patch)
+    if (contentChanged) await updateFeedUpdateFrequency(db, feed.guid)
+}
+
+/** The fields of `patch` that differ from the stored feed, so an unchanged channel writes nothing. */
+function changedMetadata(feed: ServerFeed, patch: FeedChannelMetadata): FeedChannelMetadata {
+    const changed: FeedChannelMetadata = {}
+    if (patch.title !== undefined && patch.title !== feed.title) changed.title = patch.title
+    if (patch.description !== undefined && patch.description !== feed.description) changed.description = patch.description
+    if (patch.author !== undefined && patch.author !== feed.author) changed.author = patch.author
+    if (patch.link !== undefined && patch.link !== feed.link) changed.link = patch.link
+    if (patch.image_src !== undefined && (patch.image_src !== feed.image_src || patch.image_alt !== feed.image_alt)) {
+        changed.image_src = patch.image_src
+        changed.image_alt = patch.image_alt
+    }
+    return changed
+}
+
+/**
+ * What a publisher may change about a feed (title, description, artwork…),
+ * from a freshly parsed channel. A field the channel leaves empty is left out
+ * rather than blanking the stored value. Never includes what the user sets
+ * (alias, categories, notifications) or the feed's identity.
+ */
+export function channelMetadata(channel: ChannelData): FeedChannelMetadata {
+    const patch: FeedChannelMetadata = {}
+    const title = textValue(channel.title)
+    if (title) patch.title = title
+    const description = textValue(channel.description)
+    if (description) patch.description = description
+    const author = textValue(channel.author)
+    if (author) patch.author = author
+    const link = textValue(channel.link)
+    if (link) patch.link = link
+    const imageSrc = textValue(channel.image_src)
+    if (imageSrc) {
+        patch.image_src = imageSrc
+        patch.image_alt = textValue(channel.image_alt)
+    }
+    return patch
+}
+
+/** A parsed XML value as non-empty text; null for anything else (missing, or an element with attributes). */
+function textValue(value: unknown) {
+    if (typeof value === 'number') return String(value)
+    if (typeof value === 'string' && value.trim() !== '') return value
+    return null
 }
 
 const ONE_DAY_MS = 24 * 60 * 60 * 1000
@@ -338,7 +425,12 @@ export async function fetchArchiveSnapshot(task: FetchArchiveSnapshotTask, env: 
         return entity.defer().persistTo(db)
     }))
 
-    await summarizeIngested(env, parsed.items.filter(item => !known.has(item.guid)), known)
+    const added = parsed.items.filter(item => !known.has(item.guid))
+    await summarizeIngested(env, added, known)
+
+    // Older items can still be among the newest 21 the frequency is taken
+    // from: a live feed often lists only its latest few.
+    if (added.length > 0) await updateFeedUpdateFrequency(db, task.feedGuid)
 }
 
 /**

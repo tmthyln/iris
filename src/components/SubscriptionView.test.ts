@@ -33,7 +33,13 @@ describe('header', () => {
         expect(wrapper.find('h1 a').attributes('href')).toBe('https://example.com/')
         expect(wrapper.find('.subtitle').text()).toBe('Jane & John')
         expect(wrapper.text()).toContain('All the news.')
-        expect(wrapper.text()).toContain('Updates about once every 3 days.')
+        expect(wrapper.text()).toContain('Updates about every 3 days.')
+    })
+
+    it('leaves out the update frequency while it is unknown', async () => {
+        const {wrapper} = await mountSubscription({feed: makeFeed({update_frequency: null})})
+
+        expect(wrapper.text()).not.toContain('Updates')
     })
 })
 

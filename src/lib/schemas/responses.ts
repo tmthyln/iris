@@ -26,7 +26,7 @@ export const FeedSchema = z.strictObject({
     image_src: z.string().nullable(),
     image_alt: z.string().nullable(),
     last_updated: isoDate,
-    update_frequency: z.number(),
+    update_frequency: z.number().nullable(),
     link: z.string(),
     categories: z.array(z.string()),
     notify_enabled: z.boolean(),

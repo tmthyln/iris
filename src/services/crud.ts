@@ -76,11 +76,20 @@ export async function getFeeds(db: D1Database) {
     return results.map(item => new ServerFeed(item))
 }
 
+/**
+ * The feed's live sources, in a stable order: a primary source first, then the
+ * one at the feed's own (self-declared) URL, then by URL. refreshFeed() takes
+ * the feed's metadata from the first of them that answers.
+ */
 export async function getUpdatableFeedSources(db: D1Database, feedGuid: string) {
     const { results } = await db
         .prepare(`
             SELECT feed_source.* FROM feed_source
+            JOIN feed ON feed.guid = feed_source.referenced_feed
             WHERE referenced_feed = ? AND actively_updating = true AND archive = false
+            ORDER BY feed_source.primary_source DESC,
+                     feed_source.feed_url = feed.source_url DESC,
+                     feed_source.feed_url
         `)
         .bind(feedGuid)
         .all<RawFeedSource>()
@@ -216,13 +225,87 @@ export interface FeedItemFingerprint {
 }
 
 /**
- * Latest known item date for a feed; used as the cutoff for the "new" vs
- * "backfill" classifier during refresh.
+ * Recompute `feed.update_frequency`: the median number of days between the
+ * feed's most recent posts. It looks at the newest 21 dated items (none dated
+ * in the future), and counts posts less than an hour apart as one update, so
+ * a publisher that drops several items at once is not "updating every few
+ * minutes". The median keeps one long hiatus or burst from skewing it. A feed
+ * with fewer than two separate updates gets NULL (unknown).
+ *
+ * Item dates are stored as `toISOString()` text, so they compare and sort as
+ * strings against the same format of 'now'.
+ * (migrations/0019_feed_update_frequency.sql backfilled with this definition.)
  */
-export async function getFeedMaxItemDate(db: D1Database, feedGuid: string) {
-    const row = await db
-        .prepare(`SELECT MAX(date) AS latest FROM feed_item WHERE source_feed = ? AND date IS NOT NULL`)
+export async function updateFeedUpdateFrequency(db: D1Database, feedGuid: string) {
+    await db
+        .prepare(`
+            WITH recent AS (
+                SELECT julianday(date) AS day
+                FROM feed_item
+                WHERE source_feed = ?1 AND date <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                ORDER BY date DESC
+                LIMIT 21
+            ),
+            gaps AS (
+                SELECT day - LEAD(day) OVER (ORDER BY day DESC) AS gap
+                FROM recent
+            ),
+            ranked AS (
+                SELECT gap,
+                       ROW_NUMBER() OVER (ORDER BY gap) AS r,
+                       COUNT(*) OVER () AS n
+                FROM gaps WHERE gap >= 1.0 / 24
+            )
+            UPDATE feed
+            SET update_frequency = (SELECT AVG(gap) FROM ranked WHERE r IN ((n + 1) / 2, (n + 2) / 2))
+            WHERE guid = ?1
+        `)
         .bind(feedGuid)
+        .run()
+}
+
+export interface FeedChannelMetadata {
+    title?: string
+    description?: string
+    author?: string
+    link?: string
+    image_src?: string
+    image_alt?: string | null
+    last_updated?: Date
+}
+
+/**
+ * Applies what the publisher controls about a feed, as seen in a refresh;
+ * fields left undefined are untouched. A targeted UPDATE rather than an upsert
+ * of the whole feed, so an alias or other user edit made while the refresh
+ * ran is not written back over. Keeps the feed's text search row current.
+ */
+export async function updateFeedChannelMetadata(db: D1Database, feedGuid: string, patch: FeedChannelMetadata) {
+    const columns: [string, unknown][] = []
+    if (patch.title !== undefined) columns.push(['title', patch.title])
+    if (patch.description !== undefined) columns.push(['description', patch.description])
+    if (patch.author !== undefined) columns.push(['author', patch.author])
+    if (patch.link !== undefined) columns.push(['link', patch.link])
+    if (patch.image_src !== undefined) columns.push(['image_src', patch.image_src])
+    if (patch.image_alt !== undefined) columns.push(['image_alt', patch.image_alt])
+    if (patch.last_updated !== undefined) columns.push(['last_updated', patch.last_updated.toISOString()])
+    if (columns.length === 0) return
+    await updateRow(db, 'feed', feedGuid, columns)
+
+    const feed = await ServerFeed.get(db, feedGuid)
+    if (feed) await feed.includeForTextSearch(db, feed)
+}
+
+/**
+ * Latest known item date for a feed; used as the cutoff for the "new" vs
+ * "backfill" classifier during refresh, and (with `notAfter`, leaving out
+ * items dated in the future) as the feed's `last_updated`.
+ */
+export async function getFeedMaxItemDate(db: D1Database, feedGuid: string, {notAfter}: {notAfter?: Date} = {}) {
+    // Dates are stored as toISOString() text, so they compare as strings.
+    const row = await db
+        .prepare(`SELECT MAX(date) AS latest FROM feed_item WHERE source_feed = ?1 AND date IS NOT NULL AND (?2 IS NULL OR date <= ?2)`)
+        .bind(feedGuid, notAfter ? notAfter.toISOString() : null)
         .first<{latest: string | null}>()
     return row?.latest ? new Date(row.latest) : null
 }
@@ -387,7 +470,7 @@ export function createFeed(channelData: ChannelData, fetchResult: FetchSuccessFi
         image_src: channelData.image_src,
         image_alt: channelData.image_alt,
         last_updated: channelData.last_updated,
-        update_frequency: 1,
+        update_frequency: null,
         link: channelData.link,
         categories: channelData.categories,
         notify_enabled: false,

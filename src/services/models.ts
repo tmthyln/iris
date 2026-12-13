@@ -277,7 +277,7 @@ export interface RawFeed {
     image_src: string | null
     image_alt: string | null
     last_updated: string | Date
-    update_frequency: number
+    update_frequency: number | null
     link: string
     categories: string
     notify_enabled: number | boolean
@@ -299,7 +299,8 @@ export class ServerFeed extends ServerEntity {
     image_src: string | null;
     image_alt: string | null;
     last_updated: Date;
-    update_frequency: number;
+    /** Typical days between posts (see `updateFeedUpdateFrequency`); null until there are two dated items. */
+    update_frequency: number | null;
     link: string;
     categories: string[];
     notify_enabled: boolean;
@@ -309,7 +310,9 @@ export class ServerFeed extends ServerEntity {
     constructor(data: RawFeed) {
         super('feed', {
             onConflict: 'update',
-            updateExcludeFields: ['guid', 'input_url', 'active', 'categories', 'notify_enabled'],
+            // update_frequency is derived from the stored items and only
+            // written by updateFeedUpdateFrequency(), never by an upsert.
+            updateExcludeFields: ['guid', 'input_url', 'active', 'categories', 'notify_enabled', 'update_frequency'],
         });
 
         this.guid = data.guid;
@@ -320,7 +323,7 @@ export class ServerFeed extends ServerEntity {
         this.description = data.description
         this.author = data.author
         this.type = data.type
-        this.ongoing = data.ongoing ? asBoolean(data.ongoing) : null
+        this.ongoing = data.ongoing === null || data.ongoing === undefined ? null : asBoolean(data.ongoing)
         this.active = asBoolean(data.active)
         this.image_src = data.image_src
         this.image_alt = data.image_alt

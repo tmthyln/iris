@@ -41,7 +41,7 @@ export async function fetchRssFile(url: string, hops = 0): Promise<FetchFileResu
                 status: 'success',
                 content: text,
                 metadata: {
-                    timestamp: response.headers.get('date') ?? Date(),
+                    timestamp: responseTimestamp(response.headers.get('date')),
                     requestUrl: url,
                     sha256Hash: await sha256Encode(text),
                 },
@@ -91,6 +91,16 @@ export async function fetchRssFile(url: string, hops = 0): Promise<FetchFileResu
         content: null,
         reason: response.ok ? 'no-rss-link-found' : `upstream-error-${response.status}`,
     }
+}
+
+/**
+ * The response's Date header as an ISO timestamp, or the current time when it
+ * is missing or unparseable: the timestamp becomes stored dates, and an
+ * Invalid Date throws when it is written.
+ */
+function responseTimestamp(dateHeader: string | null) {
+    const date = dateHeader ? new Date(dateHeader) : null
+    return (date && !Number.isNaN(date.getTime()) ? date : new Date()).toISOString()
 }
 
 const RSS_LINK_TYPES = ['application/rss+xml', 'application/atom+xml']

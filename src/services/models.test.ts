@@ -103,6 +103,17 @@ describe('ServerFeed', () => {
         expect(results).toEqual([{title: 'New'}])
     })
 
+    test('an upsert keeps the stored update_frequency, which only updateFeedUpdateFrequency writes', async () => {
+        await seedFeed({guid: 'feed-a', update_frequency: 7})
+        await new ServerFeed(rawFeed({guid: 'feed-a', update_frequency: null})).persistTo(db)
+        expect((await ServerFeed.get(db, 'feed-a'))!.update_frequency).toBe(7)
+    })
+
+    test('keeps ongoing false as false rather than unknown', async () => {
+        await seedFeed({guid: 'feed-a', ongoing: false})
+        expect((await ServerFeed.get(db, 'feed-a'))!.ongoing).toBe(false)
+    })
+
     test('defer() makes a conflicting persist a no-op', async () => {
         await seedFeed({guid: 'feed-a', title: 'Old'})
         await new ServerFeed(rawFeed({guid: 'feed-a', title: 'New'})).defer().persistTo(db)
