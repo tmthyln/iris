@@ -480,7 +480,7 @@ Each step ships on its own and leaves the app working.
    ItemView's three-way offline fallback.
 6. **(Done)** **Queue and downloads** onto the item store (the queue as GUIDs in its own store, its order saved in `iris-data.cache`, rather than a `['queue']` query: it changes locally first and the server follows); migrate the downloads `items`
    store.
-7. **Remove the service worker API cache** and `fromCache`.
+7. **(Done)** **Remove the service worker API cache** and `fromCache` (the home page's notice now follows a list's failed load while it shows saved items).
 8. **Built-in streams**: the filter spec and validator, the `stream`
    parameter, and UI to pick one.
 9. **User-defined streams**: the `stream` table, `GET/POST/PATCH/DELETE

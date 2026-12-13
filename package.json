@@ -28,12 +28,8 @@
     "vue": "^3.5.47",
     "vue-router": "^5.7.1",
     "web-push": "^3.6.7",
-    "workbox-cacheable-response": "^7.4.1",
-    "workbox-core": "^7.4.1",
-    "workbox-expiration": "^7.4.1",
     "workbox-precaching": "^7.4.1",
-    "workbox-routing": "^7.4.1",
-    "workbox-strategies": "^7.4.1"
+    "workbox-routing": "^7.4.1"
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "^1.72.2",

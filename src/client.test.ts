@@ -244,21 +244,6 @@ describe('transcripts', () => {
     })
 })
 
-describe('offline copies', () => {
-    it('flags a response the service worker answered from its cache', async () => {
-        vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response('[]', {
-            status: 200,
-            headers: {'Content-Type': 'application/json', 'X-Iris-From-Cache': 'Mon, 07 Dec 2026 10:00:00 GMT'},
-        }))))
-        expect(await client.getFeeds()).toEqual({ok: true, status: 200, data: [], fromCache: true})
-    })
-
-    it('leaves live responses unflagged', async () => {
-        stubFetch([])
-        expect(await client.getFeeds()).toEqual({ok: true, status: 200, data: []})
-    })
-})
-
 describe('failure handling', () => {
     it('reports a plain status when the error body is not JSON', async () => {
         vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response('<html>oops</html>', {status: 502}))))

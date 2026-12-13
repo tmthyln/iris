@@ -100,15 +100,18 @@ describe('the unread list', () => {
         expect(modify.mock.invocationCallOrder[0]).toBeLessThan(list.mock.invocationCallOrder[0])
     })
 
-    it('counts an offline copy from the service worker as stale', async () => {
-        vi.spyOn(client, 'getFeedItems').mockResolvedValue({ok: true, status: 200, data: {items: [makeFullItem()], nextCursor: null}, fromCache: true})
+    it('is stale when a load fails but saved items are shown', async () => {
+        stubLists([makeFullItem()])
         const {lists} = await mountLists()
-        expect(lists.unread.fromCache.value).toBe(true)
+        expect(lists.unread.stale.value).toBe(false)
 
-        const live = stubLists([]).mockClear()
-        await lists.unread.load()
-        expect(live).toHaveBeenCalled()
-        expect(lists.unread.fromCache.value).toBe(false)
+        stubClient('getFeedItems', err(null, 'Network unavailable'))
+        await lists.unread.reload()
+        expect(lists.unread.stale.value).toBe(true)
+
+        stubLists([makeFullItem()])
+        await lists.unread.reload()
+        expect(lists.unread.stale.value).toBe(false)
     })
 
     it('shares a load already in flight', async () => {

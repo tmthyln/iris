@@ -121,22 +121,6 @@ describe('the saved feed list', () => {
     })
 })
 
-describe('an offline copy from the service worker', () => {
-    it('is shown but counted as stale, so the next load fetches again', async () => {
-        stubClient('getFeeds', {ok: true, status: 200, data: [makeFeed()], fromCache: true})
-        const store = useFeedStore()
-        await store.loadFeeds()
-        await flushPromises()
-        expect(store.feedsLoadState).toBe('loaded')
-        expect(store.feedsFromCache).toBe(true)
-
-        const live = stubClient('getFeeds', ok([])).mockClear()
-        await store.loadFeeds()
-        expect(live).toHaveBeenCalledOnce()
-        expect(store.feedsFromCache).toBe(false)
-    })
-})
-
 describe('afterFeedsLoaded', () => {
     it('runs immediately when feeds are already loaded', async () => {
         stubClient('getFeeds', ok([makeFeed()]))

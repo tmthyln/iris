@@ -1,5 +1,5 @@
 import {defineStore} from "pinia";
-import {computed, ref, watch} from "vue";
+import {computed} from "vue";
 import {useQuery, useQueryCache} from "@pinia/colada";
 import type {Feed, LoadingState} from "../types.ts";
 import client from "../client.ts";
@@ -35,15 +35,11 @@ export const useFeedStore = defineStore('feeds', () => {
     const legacy = queryCache.getQueryData(FEEDS_KEY) === undefined ? takeLegacyFeeds() : null
     if (legacy) queryCache.setQueryData(FEEDS_KEY, legacy)
 
-    /** The list on screen is the service worker's offline copy. */
-    const feedsFromCache = ref(false)
-
     const query = useQuery({
         key: FEEDS_KEY,
         query: async () => {
             const result = await client.getFeeds()
             if (!result.ok) throw new Error(result.error)
-            feedsFromCache.value = !!result.fromCache
             return result.data
         },
         staleTime: 5 * 60_000,
@@ -51,13 +47,6 @@ export const useFeedStore = defineStore('feeds', () => {
         gcTime: 30 * 24 * 60 * 60_000,
     })
     if (legacy) void queryCache.invalidateQueries({key: FEEDS_KEY, exact: true})
-
-    // An offline copy (the service worker's) counts as stale, to be replaced
-    // on focus or reconnect. Not by invalidating: that cancels the fetch.
-    watch(query.state, () => {
-        const entry = queryCache.get(FEEDS_KEY)
-        if (feedsFromCache.value && entry) entry.when = 0
-    })
 
     const feeds = computed<Feed[]>({
         get: () => query.data.value ?? [],
@@ -165,7 +154,7 @@ export const useFeedStore = defineStore('feeds', () => {
     }
 
     return {
-        feeds, feedsLoadState, feedsFromCache, allCategories, feedsByCategory,
+        feeds, feedsLoadState, allCategories, feedsByCategory,
         loadFeeds, reloadFeeds, afterFeedsLoaded, getFeedById, patchFeed,
         refreshFeed, planFeedArchives, updateFeedAlias, updateFeedCategories, setNotifyEnabled,
     }

@@ -10,7 +10,7 @@
  * persisted (src/queryCache.ts), and so are the items they reference.
  */
 import {useInfiniteQuery, useQueryCache, type EntryKey, type UseInfiniteQueryData} from '@pinia/colada'
-import {computed, watch} from 'vue'
+import {computed} from 'vue'
 import client, {type ItemPage} from '../client.ts'
 import {adopt, listFilters, useFeedItemStore} from '../stores/feeditems.ts'
 import {useItemStore} from '../stores/items.ts'
@@ -21,8 +21,6 @@ const PAGE_SIZE = 20
 export interface ListPage {
     guids: string[]
     nextCursor: string | null
-    /** The page is the service worker's offline copy. */
-    fromCache: boolean
 }
 
 export type ListData = UseInfiniteQueryData<ListPage, string | null>
@@ -52,7 +50,7 @@ function listQuery({key, fetchPage, gcTime}: ListOptions) {
             if (pageParam === null) await useFeedItemStore().flushPendingUpdates()
             const result = await fetchPage(pageParam)
             if (!result.ok) throw new Error(result.error)
-            return {guids: await adopt(result.data.items), nextCursor: result.data.nextCursor, fromCache: !!result.fromCache}
+            return {guids: await adopt(result.data.items), nextCursor: result.data.nextCursor}
         },
         getNextPageParam: (last: ListPage) => last.nextCursor,
         staleTime: 5 * 60_000,
@@ -67,7 +65,6 @@ const MONTH = 30 * 24 * 60 * 60_000
 
 function useItemList(options: ListOptions) {
     const itemStore = useItemStore()
-    const queryCache = useQueryCache()
     const query = useInfiniteQuery(() => listQuery(options))
     const {matches} = options
 
@@ -85,18 +82,13 @@ function useItemList(options: ListOptions) {
         }
     })
 
-    const fromCache = computed(() => query.data.value?.pages.some(page => page.fromCache) ?? false)
-    // An offline copy (the service worker's) counts as stale, to be replaced
-    // on focus or reconnect. Not by invalidating: that cancels the fetch.
-    watch(query.state, () => {
-        const entry = queryCache.get(options.key())
-        if (fromCache.value && entry) entry.when = 0
-    })
+    /** The last load failed, so the items shown are the ones saved earlier (offline, or the server unreachable). */
+    const stale = computed(() => loadState.value === 'error' && items.value.length > 0)
 
     return {
         items,
         loadState,
-        fromCache,
+        stale,
         hasMore: query.hasNextPage,
         /** The next page, unless one is loading. */
         loadMore: () => query.asyncStatus.value === 'loading' ? Promise.resolve() : query.loadNextPage({cancelRefetch: false}),

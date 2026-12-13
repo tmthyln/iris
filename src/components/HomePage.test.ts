@@ -3,6 +3,7 @@ import client from '../client.ts'
 import {useFeedStore} from '../stores/feeds.ts'
 import {flushPromises, err, makeFeed, makeFullItem, ok, okPage, stubClient, mountApp} from '../testing/helpers.ts'
 import HomePage from './HomePage.vue'
+import {useQueryCache} from '@pinia/colada'
 
 afterEach(() => vi.restoreAllMocks())
 
@@ -70,6 +71,21 @@ describe('recent unread items', () => {
         await wrapper.findAll('button').find(b => b.text() === 'Retry')!.trigger('click')
         await flushPromises()
         expect(wrapper.text()).toContain('Recovered Item')
+    })
+})
+
+describe('a list that could not be refreshed', () => {
+    it('keeps the saved items and says they may be out of date', async () => {
+        const item = makeFullItem({title: 'Saved Item'})
+        const {wrapper} = await mountHome([item])
+        expect(wrapper.text()).not.toContain("Couldn't reach the server")
+
+        // Refetched (on focus, say) while the server is unreachable.
+        stubClient('getFeedItems', err(null, 'Network unavailable'))
+        await useQueryCache().invalidateQueries({key: ['stream', 'unread']})
+        await flushPromises()
+        expect(wrapper.text()).toContain('Saved Item')
+        expect(wrapper.text()).toContain("Couldn't reach the server")
     })
 })
 

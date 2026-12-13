@@ -8,11 +8,7 @@ export type LoadingState = 'unloaded' | 'loading' | 'loaded' | 'error'
 // Result of an API call. On failure, status is null when the request never
 // completed (offline/timeout), or the HTTP status when the server rejected it.
 export type ApiResult<T> =
-    /**
-     * `fromCache`: the service worker answered with its offline copy because
-     * the API could not be reached (src/apiCache.ts), so `data` may be stale.
-     */
-    | {ok: true, status: number, data: T, fromCache?: true}
+    | {ok: true, status: number, data: T}
     | {ok: false, status: number | null, error: string}
 
 /******************************************************************************

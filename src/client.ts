@@ -2,7 +2,6 @@ import {hc} from 'hono/client'
 import type {ClientRequestOptions, ClientResponse} from 'hono/client'
 import type {SuccessStatusCode} from 'hono/utils/http-status'
 import type {AppType} from './services/endpoints'
-import {FROM_CACHE_HEADER} from './apiCache.ts'
 import {REAUTH_PARAM, sessionExpired} from './session.ts'
 import type {ApiResult, ClientLogEvent, FeedItemUpdate, FeedUpdate} from './types.ts'
 
@@ -132,8 +131,7 @@ async function request<R extends ClientResponse<unknown>>(
         if (response.ok) {
             const data = parse === 'json' ? await response.json() as SuccessJson<R> : undefined
             // The service worker's offline copy (src/sw.ts) when the API can't be reached.
-            const fromCache = response.headers.has(FROM_CACHE_HEADER)
-            return {ok: true, status: response.status, data, ...(fromCache ? {fromCache: true as const} : {})}
+            return {ok: true, status: response.status, data}
         }
         // Hono types status as the HTTP-code union, but an opaqueredirect is 0.
         const status: number = response.status

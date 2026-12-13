@@ -117,7 +117,7 @@ async function importOpml(event: Event) {
       <h2 class="title is-2">
         Recent Unread Items
       </h2>
-      <p v-if="unread.fromCache.value" class="notification is-warning is-light py-2 px-4 mb-5">
+      <p v-if="unread.stale.value" class="notification is-warning is-light py-2 px-4 mb-5">
         Couldn't reach the server, so these are the items saved when Iris was last online. They may be out of date.
       </p>
 
