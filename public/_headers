@@ -4,3 +4,9 @@
 /*
   Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src http: https: data: blob:; media-src http: https: data: blob:; frame-src https:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'
   X-Content-Type-Options: nosniff
+
+# Vite's build output: every file name carries a content hash, so a deploy never changes a file in
+# place and browsers can keep them without revalidating. The unhashed root files (icons, manifest,
+# sw.js, index.html) keep the default revalidation. Public through an Access public path override.
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
