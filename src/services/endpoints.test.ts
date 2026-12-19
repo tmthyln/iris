@@ -278,6 +278,26 @@ describe('POST /api/feed', () => {
         expect(queue.tasks()).toEqual([{type: 'plan-feed-archives', feedGuid: 'blog-guid'}])
     })
 
+    test('records a new feed\'s update frequency from its items', async () => {
+        const rss = buildRss({
+            title: 'Weekly',
+            guid: 'weekly-guid',
+            items: [
+                {guid: 'post-1', title: 'First', pubDate: 'Mon, 01 Jan 2024 00:00:00 GMT'},
+                {guid: 'post-2', title: 'Second', pubDate: 'Mon, 08 Jan 2024 00:00:00 GMT'},
+                {guid: 'post-3', title: 'Third', pubDate: 'Mon, 15 Jan 2024 00:00:00 GMT'},
+            ],
+        })
+        mockFetch({[url]: new Response(rss, {headers: rssHeaders})})
+        const {env} = testEnv()
+
+        expect((await json('/api/feed', 'POST', {url}, env)).status).toBe(200)
+
+        // Known at once, not only after the first refresh that brings a new item.
+        const feed = await db.prepare('SELECT update_frequency FROM feed WHERE guid = ?').bind('weekly-guid').first<{update_frequency: number | null}>()
+        expect(feed!.update_frequency).toBeCloseTo(7)
+    })
+
     test('adds a second source when the same content is served from another URL', async () => {
         const otherUrl = 'https://mirror.example.com/blog'
         const rss = buildRss({title: 'My Blog', guid: 'blog-guid', items: [{guid: 'post-1', title: 'First'}]})

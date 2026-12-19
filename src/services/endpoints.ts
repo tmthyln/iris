@@ -51,6 +51,7 @@ import {
     pushSubscriptionExists,
     updateFeed,
     updateFeedItem,
+    updateFeedUpdateFrequency,
 } from './crud'
 import type { RefreshFeedTask, PlanFeedArchivesTask } from "./types";
 import {fetchRssFile, parseRssText, FETCH_USER_AGENT} from "./utils/files";
@@ -223,6 +224,7 @@ const feedRoutes = new Hono<Bindings>()
             const entity = await createFeedItem(feed, item)
             return entity.persistTo(db)
         }))
+        await updateFeedUpdateFrequency(db, feed.guid)
 
         await queue.send(traced({
             type: 'plan-feed-archives',
