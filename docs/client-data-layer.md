@@ -343,6 +343,9 @@ One module replaces `iris-pending-item-updates` and `iris-queue-pending`:
 - The downloads store keeps the audio blobs and per-download metadata
   (`size`, `downloadedAt`, `pinned_audio`); item data moves to the item store
   (pinned). IndexedDB migration: v4 `items` → `iris-data.items`.
+- (Done since: downloads are cleaned up from the item store's state, finished
+  and not queued, rather than by the player, so an episode finished on another
+  device loses its download here too.)
 
 ### 6. Session expiry (Cloudflare Access)
 

@@ -372,6 +372,70 @@ describe('offline changes', () => {
     })
 })
 
+describe('dropFinishedElsewhere', () => {
+    /** A loaded queue of `items`, before the server's changes. */
+    async function loaded(items: ReturnType<typeof makeItem>[]) {
+        stubClient('getQueue', ok(items))
+        const store = useQueueStore()
+        await store.loadQueue()
+        vi.mocked(client.getQueue).mockClear()
+        return store
+    }
+
+    it('drops the finished episodes the server no longer has, and only those', async () => {
+        const [finished, replayed, unfinished] = [makeItem({finished: true}), makeItem({finished: true}), makeItem()]
+        const store = await loaded([finished, replayed, unfinished])
+        stubClient('getQueue', ok([replayed]))
+        await store.dropFinishedElsewhere()
+        expect(store.guids).toEqual(guids([replayed, unfinished]))
+        expect(await savedOrder()).toEqual(guids([replayed, unfinished]))
+        expect(useItemStore().pinsOf(finished.guid)).not.toContain('queued')
+    })
+
+    it('leaves the episode playing here alone, until it is paused', async () => {
+        const item = makeItem({finished: true})
+        const store = await loaded([item])
+        stubClient('getQueue', ok([]))
+        store.paused = false
+        await store.dropFinishedElsewhere()
+        expect(store.guids).toEqual([item.guid])
+
+        store.paused = true
+        await store.dropFinishedElsewhere()
+        expect(store.guids).toEqual([])
+    })
+
+    it('does not ask the server while nothing queued is finished', async () => {
+        const store = await loaded([makeItem()])
+        await store.dropFinishedElsewhere()
+        expect(client.getQueue).not.toHaveBeenCalled()
+    })
+
+    it('changes nothing while a change waits, the queue changes meanwhile, or the server fails', async () => {
+        const [item, added] = [makeItem({finished: true}), makeItem()]
+        const store = await loaded([item])
+
+        stubClient('getQueue', err(503))
+        await store.dropFinishedElsewhere()
+        expect(store.guids).toEqual([item.guid])
+
+        const {resolve} = stubClientPending('getQueue')
+        const dropping = store.dropFinishedElsewhere()
+        await flushPromises()
+        stubClient('queueFeedItem', err(null))
+        await store.addItem(added)
+        resolve(ok([]))
+        await dropping
+        expect(store.guids).toEqual(guids([item, added]))
+
+        // The addition is still waiting: the server's queue isn't asked for.
+        stubClient('getQueue', ok([])).mockClear()
+        await store.dropFinishedElsewhere()
+        expect(client.getQueue).not.toHaveBeenCalled()
+        expect(store.guids).toEqual(guids([item, added]))
+    })
+})
+
 describe('playback', () => {
     it('playItem puts a new item at the front and unpauses', async () => {
         const playing = makeItem()

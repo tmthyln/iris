@@ -219,14 +219,14 @@ useIntervalFn(() => {
     }
 }, PROGRESS_HEARTBEAT_MS)
 watch(ended, async () => {
-    if (ended.value && currentItem.value) {
-        const completedGuid = currentItem.value.guid
-        await feedItemStore.updateItemProgress(currentItem.value, 1)
+    const item = currentItem.value
+    if (ended.value && item) {
+        // Finished and out of the queue, its download is deleted after a
+        // while (the downloads store), even one kept from an earlier listen.
+        downloadStore.release(item.guid)
+        await feedItemStore.updateItemProgress(item, 1)
         autoPlayNext.value = queueStore.upcoming.length > 0
-        await queueStore.removeItem(currentItem.value)
-        if (downloadStore.isDownloaded(completedGuid)) {
-            void downloadStore.scheduleDelete(completedGuid, 60_000)
-        }
+        await queueStore.removeItem(item)
     }
 })
 

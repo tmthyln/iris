@@ -170,6 +170,29 @@ export const useQueueStore = defineStore('queue', {
                 this.loadState = 'error'
             }
         },
+        /**
+         * Let go of the finished episodes another device took off the queue.
+         * A loaded queue otherwise isn't fetched again, as replacing it could
+         * disturb playback, so they would stay here (and keep their
+         * downloads) until the next page load. Only those go: an episode
+         * being replayed is finished too, but is still on the server's
+         * queue, and the one playing here is left alone.
+         */
+        async dropFinishedElsewhere() {
+            const before = this.guids
+            const droppable = () => this.items
+                .filter(item => item.finished && (this.paused || !this.itemPlaying(item)))
+                .map(item => item.guid)
+            if (this.loadState !== 'loaded' || droppable().length === 0) return
+            // The server hasn't seen the changes still waiting.
+            if (await hasPendingQueueChanges()) return
+            const result = await client.getQueue()
+            // A queue changed while the request was out is newer than the answer.
+            if (!result.ok || this.guids !== before) return
+            const onServer = new Set(result.data.map(item => item.guid))
+            const gone = new Set(droppable().filter(guid => !onServer.has(guid)))
+            if (gone.size) this.setGuids(this.guids.filter(guid => !gone.has(guid)))
+        },
         itemPlaying(item: FeedItemPreview) {
             return this.currentlyPlaying?.guid === item.guid
         },

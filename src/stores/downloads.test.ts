@@ -4,7 +4,7 @@ import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
 import {reactive, toRaw} from 'vue'
 import {flush} from '../telemetry.ts'
 import {flushPromises, makeItem, ok, stubClient} from '../testing/helpers.ts'
-import {useDownloadStore} from './downloads.ts'
+import {CLEANUP_DELAY_MS, useDownloadStore} from './downloads.ts'
 import {useItemStore} from './items.ts'
 
 const AUDIO_BYTES = 1000
@@ -256,40 +256,159 @@ describe('deleteDownload', () => {
     })
 })
 
-describe('scheduleDelete', () => {
-    it('deletes the download after the delay', async () => {
-        const item = audioItem()
+describe('cleanup of finished episodes', () => {
+    const V2 = '2099-01-01T00:00:00.000Z'
+
+    async function downloaded(item: ReturnType<typeof audioItem>, options?: {keepFinished: boolean}) {
         stubMediaFetch()
         const store = useDownloadStore()
         await store.init()
-        await store.downloadItem(item)
+        await store.downloadItem(item, options)
+        expect(store.isDownloaded(item.guid)).toBe(true)
+        vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout', 'Date']})
+        return store
+    }
 
-        vi.useFakeTimers({toFake: ['setTimeout']})
-        await store.scheduleDelete(item.guid, 60_000)
+    async function pass(ms: number) {
+        await flushPromises()
+        await vi.advanceTimersByTimeAsync(ms)
+        await flushPromises()
+    }
+
+    /** The next page load: the item store (and its pins) restored, then the downloads. */
+    async function nextSession() {
+        await flushPromises()
+        setActivePinia(createPinia())
+        await useItemStore().hydrate()
+        const store = useDownloadStore()
+        await store.init()
+        await flushPromises()
+        return store
+    }
+
+    it('keeps the download for a while after the episode is finished, then deletes it', async () => {
+        const item = audioItem()
+        const store = await downloaded(item)
+        await pass(CLEANUP_DELAY_MS * 2)
         expect(store.isDownloaded(item.guid)).toBe(true)
 
-        vi.advanceTimersByTime(60_000)
-        vi.useRealTimers()
-        await vi.waitFor(() => expect(store.getStatus(item.guid)).toBe('idle'))
+        useItemStore().apply(item.guid, {finished: true})
+        await pass(CLEANUP_DELAY_MS - 1000)
+        expect(store.isDownloaded(item.guid)).toBe(true)
+        await pass(1000)
+        expect(store.getStatus(item.guid)).toBe('idle')
     })
 
-    it('an overdue scheduled deletion is applied on the next init', async () => {
+    it('deletes the download of an episode finished on another device', async () => {
+        const item = audioItem()
+        const store = await downloaded(item)
+        useItemStore().upsert([{...item, finished: true, progress: 1, updated_at: V2}])
+        await pass(CLEANUP_DELAY_MS)
+        expect(store.isDownloaded(item.guid)).toBe(false)
+    })
+
+    it('waits until the episode has left the queue', async () => {
+        const item = audioItem()
+        const store = await downloaded(item)
+        useItemStore().setPin(item.guid, 'queued', true)
+        useItemStore().apply(item.guid, {finished: true})
+        await pass(CLEANUP_DELAY_MS * 2)
+        expect(store.isDownloaded(item.guid)).toBe(true)
+
+        useItemStore().setPin(item.guid, 'queued', false)
+        await pass(CLEANUP_DELAY_MS)
+        expect(store.isDownloaded(item.guid)).toBe(false)
+    })
+
+    it.each([
+        ['queued again', (guid: string) => useItemStore().setPin(guid, 'queued', true)],
+        ['marked unfinished', (guid: string) => useItemStore().apply(guid, {finished: false})],
+    ])('is called off when the episode is %s, across page loads too', async (_what, change) => {
+        const item = audioItem()
+        const store = await downloaded(item)
+        useItemStore().apply(item.guid, {finished: true})
+        await pass(CLEANUP_DELAY_MS / 2)
+        change(item.guid)
+        await pass(CLEANUP_DELAY_MS * 2)
+        expect(store.isDownloaded(item.guid)).toBe(true)
+
+        const next = await nextSession()
+        await pass(CLEANUP_DELAY_MS * 2)
+        expect(next.isDownloaded(item.guid)).toBe(true)
+    })
+
+    it('covers an episode finished while its download was still running', async () => {
         const item = audioItem()
         stubMediaFetch()
         const store = useDownloadStore()
         await store.init()
-        await store.downloadItem(item)
+        useItemStore().upsert([item])
+        const download = store.downloadItem(item)
+        useItemStore().apply(item.guid, {finished: true})
+        vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout']})
+        await download
+        expect(store.isDownloaded(item.guid)).toBe(true)
+        await pass(CLEANUP_DELAY_MS)
+        expect(store.isDownloaded(item.guid)).toBe(false)
+    })
 
-        // Schedule with the timer suppressed, as if the page closed before it fired.
-        vi.useFakeTimers({toFake: ['setTimeout']})
-        await store.scheduleDelete(item.guid, 1)
-        vi.useRealTimers()
-        await new Promise(resolve => setTimeout(resolve, 5))
+    it('deletes on the next page load what came due while the app was closed', async () => {
+        const item = audioItem()
+        await downloaded(item)
+        useItemStore().apply(item.guid, {finished: true})
+        await flushPromises()
 
-        setActivePinia(createPinia())
-        const nextSession = useDownloadStore()
-        await nextSession.init()
-        await vi.waitFor(() => expect(nextSession.getStatus(item.guid)).toBe('idle'))
+        vi.setSystemTime(Date.now() + CLEANUP_DELAY_MS)
+        const next = await nextSession()
+        await pass(0)
+        expect(next.isDownloaded(item.guid)).toBe(false)
+    })
+
+    it('clears finished downloads left behind without a scheduled deletion', async () => {
+        const item = audioItem({finished: true})
+        await downloaded(item)
+        // Left by a version that scheduled nothing for it.
+        await new Promise<void>((resolve, reject) => {
+            const request = indexedDB.open('iris-downloads')
+            request.onsuccess = () => {
+                const tx = request.result.transaction('pending_deletions', 'readwrite')
+                tx.objectStore('pending_deletions').clear()
+                tx.oncomplete = () => { request.result.close(); resolve() }
+            }
+            request.onerror = () => reject(request.error ?? new Error('open failed'))
+        })
+
+        const next = await nextSession()
+        expect(next.isDownloaded(item.guid)).toBe(true)
+        await pass(CLEANUP_DELAY_MS)
+        expect(next.isDownloaded(item.guid)).toBe(false)
+    })
+
+    describe('of an episode that was already finished when the user downloaded it', () => {
+        it('leaves it, across page loads', async () => {
+            const item = audioItem({finished: true})
+            const store = await downloaded(item, {keepFinished: true})
+            await pass(CLEANUP_DELAY_MS * 2)
+            expect(store.isDownloaded(item.guid)).toBe(true)
+
+            const next = await nextSession()
+            await pass(CLEANUP_DELAY_MS * 2)
+            expect(next.isDownloaded(item.guid)).toBe(true)
+        })
+
+        it('deletes it once it has been played again, or finished anew', async () => {
+            const [played, reopened] = [audioItem({finished: true}), audioItem({finished: true})]
+            const store = await downloaded(played, {keepFinished: true})
+            await store.downloadItem(reopened, {keepFinished: true})
+
+            store.release(played.guid)
+            useItemStore().apply(reopened.guid, {finished: false})
+            await flushPromises()
+            useItemStore().apply(reopened.guid, {finished: true})
+            await pass(CLEANUP_DELAY_MS)
+            expect(store.isDownloaded(played.guid)).toBe(false)
+            expect(store.isDownloaded(reopened.guid)).toBe(false)
+        })
     })
 })
 

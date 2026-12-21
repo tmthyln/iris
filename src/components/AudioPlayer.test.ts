@@ -1,7 +1,7 @@
 import {createPinia, setActivePinia} from 'pinia'
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
 import client from '../client.ts'
-import {useDownloadStore} from '../stores/downloads.ts'
+import {CLEANUP_DELAY_MS, useDownloadStore} from '../stores/downloads.ts'
 import {UNDO_MS, useQueueStore} from '../stores/queue.ts'
 import {err, flushPromises, makeItem, ok, stubClient, mountApp, okPatch} from '../testing/helpers.ts'
 import {flush} from '../telemetry.ts'
@@ -222,6 +222,43 @@ describe('playback controls', () => {
 
         expect(vi.mocked(client.modifyFeedItem)).toHaveBeenCalledWith(item.guid, {finished: true, progress: 1})
         expect(vi.mocked(client.removeQueueItem)).toHaveBeenCalledExactlyOnceWith(item.guid)
+    })
+
+    it('has the download of an ended episode deleted after a while, unless it is replayed', async () => {
+        vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response(new Uint8Array(10)))))
+        URL.createObjectURL = vi.fn(() => 'blob:mock')
+        URL.revokeObjectURL = vi.fn()
+        stubClient('modifyFeedItem', okPatch())
+        stubClient('removeQueueItem', ok([]))
+        // Finished before, and downloaded on purpose: playing it through counts all the same.
+        const item = episode({finished: true})
+        stubClient('queueFeedItem', ok([item]))
+        const {wrapper, queueStore} = await mountPlayer([item])
+        const downloadStore = useDownloadStore()
+        await downloadStore.init()
+        await downloadStore.downloadItem(item, {keepFinished: true})
+        const end = async () => {
+            const audio = await loadMetadata(wrapper, 300)
+            audio.dispatchEvent(new Event('playing'))
+            await flushPromises()
+            Object.defineProperty(audio, 'ended', {configurable: true, value: true})
+            audio.dispatchEvent(new Event('ended'))
+            await flushPromises()
+            expect(queueStore.guids).toEqual([])
+        }
+
+        vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout']})
+        await end()
+        await queueStore.playItem(item)
+        await vi.advanceTimersByTimeAsync(CLEANUP_DELAY_MS * 2)
+        await flushPromises()
+        expect(downloadStore.isDownloaded(item.guid)).toBe(true)
+
+        await end()
+        await vi.advanceTimersByTimeAsync(CLEANUP_DELAY_MS)
+        await flushPromises()
+        expect(downloadStore.isDownloaded(item.guid)).toBe(false)
+        vi.unstubAllGlobals()
     })
 
     it('skips to the next episode, saving progress first', async () => {

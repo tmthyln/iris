@@ -26,7 +26,8 @@ const SYNC_RETRY_MS = 60_000
  * - Fetches the items changed on the server since the last time (another
  *   device's progress, finished items, bookmarks; src/deltaSync.ts) on
  *   those same occasions, and once at startup, so the lists and the queue
- *   follow without refetching every page.
+ *   follow without refetching every page. An episode finished on another
+ *   device then leaves this one's queue, unless it is playing.
  * - When the Access session is renewed without this page reloading
  *   (src/session.ts), sends what the expired session held back and refetches
  *   every query in use, whatever its age.
@@ -38,7 +39,7 @@ export function useResumeRefresh() {
     function syncPending() {
         if (queueStore.loadState === 'error') void queueStore.loadQueue()
         else void queueStore.syncPending()
-        void syncItemChanges()
+        void syncItemChanges().then(() => queueStore.dropFinishedElsewhere())
     }
 
     const visibility = useDocumentVisibility()

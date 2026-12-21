@@ -182,7 +182,7 @@ describe('downloading', () => {
         const download = vi.spyOn(useDownloadStore(), 'downloadItem').mockResolvedValue()
 
         await button(wrapper, 'download').trigger('click')
-        expect(download).toHaveBeenCalledExactlyOnceWith(item)
+        expect(download).toHaveBeenCalledExactlyOnceWith(item, {keepFinished: true})
     })
 
     it('shows progress while downloading and an error state on failure', async () => {

@@ -1,5 +1,5 @@
 import {defineStore} from "pinia";
-import {computed, reactive, ref, toRaw} from "vue";
+import {computed, reactive, ref, toRaw, watch} from "vue";
 import type {FeedItemPreview} from "../types.ts";
 import {apiFetch, mediaPath, newRequestId, REQUEST_ID_HEADER} from "../client.ts";
 import {report} from "../telemetry.ts";
@@ -42,8 +42,14 @@ interface ItemRecord {
 interface FileRecord {
     guid: string
     pinned_audio: boolean
+    /**
+     * The user downloaded an episode that was already finished: being
+     * finished is no reason to delete it (see `cleanable`).
+     */
+    keep?: boolean
 }
 
+/** When a finished episode's download is to be deleted; survives reloads. */
 interface DeletionRecord {
     guid: string
     delete_after: string  // ISO timestamp
@@ -58,6 +64,9 @@ const DELETION_STORE_NAME = 'pending_deletions'
 const ITEM_STORE_NAME = 'items'
 const FILE_STORE_NAME = 'files'
 
+/** How long a finished episode's download is kept, so it can be replayed. */
+export const CLEANUP_DELAY_MS = 60_000
+
 function openDb(): Promise<IDBDatabase> {
     return new Promise((resolve, reject) => {
         const request = indexedDB.open(DB_NAME, DB_VERSION)
@@ -67,7 +76,7 @@ function openDb(): Promise<IDBDatabase> {
             if (!db.objectStoreNames.contains(STORE_NAME)) {
                 db.createObjectStore(STORE_NAME, {keyPath: 'guid'})
             }
-            // v2: persistent deletion schedule for post-playback cleanup
+            // v2: persistent deletion schedule for finished episodes
             if (!db.objectStoreNames.contains(DELETION_STORE_NAME)) {
                 db.createObjectStore(DELETION_STORE_NAME, {keyPath: 'guid'})
             }
@@ -214,6 +223,8 @@ export const useDownloadStore = defineStore('downloads', () => {
     const blobUrls = reactive<Record<string, string>>({})
     /** Whether each download is of the pinned audio (see FileRecord). */
     const pinnedCopies = reactive<Record<string, boolean>>({})
+    /** Finished episodes downloaded on purpose (see FileRecord). */
+    const kept = reactive<Record<string, boolean>>({})
     const totalStorageUsed = ref(0)
     const itemStore = useItemStore()
 
@@ -229,9 +240,67 @@ export const useDownloadStore = defineStore('downloads', () => {
 
     let db: IDBDatabase | null = null
 
+    /*
+     * Cleanup: a download is deleted CLEANUP_DELAY_MS after its episode is
+     * finished and out of the queue. This follows the item store, not the
+     * player, so it doesn't matter how the episode was finished: played here,
+     * marked by hand, or finished on another device (src/deltaSync.ts).
+     * Queueing it again or marking it unfinished calls the deletion off.
+     */
+    const cleanable = computed(() => Object.keys(statuses).filter(guid =>
+        isDownloaded(guid)
+        && itemStore.items[guid]?.finished
+        && !itemStore.pins[guid]?.includes('queued')
+        && !kept[guid]))
+    /** The scheduled deletions, by GUID. */
+    const timers = new Map<string, ReturnType<typeof setTimeout>>()
+    /** Deadlines an earlier page load set, until `cleanable` takes them up. */
+    const savedDeadlines = new Map<string, number>()
+
+    function scheduleCleanup(guid: string) {
+        if (!db || timers.has(guid)) return
+        let deadline = savedDeadlines.get(guid)
+        if (deadline === undefined) {
+            deadline = Date.now() + CLEANUP_DELAY_MS
+            dbPutDeletion(db, {guid, delete_after: new Date(deadline).toISOString()})
+                .catch((error: unknown) => report('warn', 'Could not save when to delete a download', {error, details: {feedItemGuid: guid}}))
+        }
+        savedDeadlines.delete(guid)
+        timers.set(guid, setTimeout(() => void deleteDownload(guid), Math.max(0, deadline - Date.now())))
+    }
+
+    function cancelCleanup(guid: string) {
+        clearTimeout(timers.get(guid))
+        timers.delete(guid)
+        if (!db) return
+        dbDeleteDeletion(db, guid)
+            .catch((error: unknown) => report('warn', 'Could not call off deleting a download', {error, details: {feedItemGuid: guid}}))
+    }
+
+    watch(cleanable, guids => {
+        const wanted = new Set(guids)
+        for (const guid of [...timers.keys()]) if (!wanted.has(guid)) cancelCleanup(guid)
+        for (const guid of guids) scheduleCleanup(guid)
+    })
+
+    /** Stop keeping a finished episode's download: it has been finished again since. */
+    function release(guid: string) {
+        if (!kept[guid]) return
+        delete kept[guid]
+        if (!db) return
+        dbPutFile(db, {guid, pinned_audio: pinnedCopies[guid] ?? false})
+            .catch((error: unknown) => report('warn', 'Could not save a download\'s details', {error, details: {feedItemGuid: guid}}))
+    }
+
+    // Marked unfinished: finishing it from here on is a reason to delete it.
+    watch(() => Object.keys(kept).filter(guid => itemStore.items[guid]?.finished === false), guids => guids.forEach(release))
+
     async function init() {
         try {
             db = await openDb()
+            for (const record of await dbGetAllDeletions(db)) {
+                savedDeadlines.set(record.guid, new Date(record.delete_after).getTime())
+            }
             const metas = await dbGetAllMeta(db)
             const files = new Map((await dbGetAllFiles(db)).map(record => [record.guid, record]))
             // Items kept by v3/v4 downloads move to the item store, which
@@ -239,10 +308,11 @@ export const useDownloadStore = defineStore('downloads', () => {
             const legacyItems = new Map((await dbGetAllItems(db)).map(record => [record.guid, record.item]))
             let total = 0
             for (const meta of metas) {
-                statuses[meta.guid] = {state: 'downloaded', size: meta.size, downloadedAt: meta.downloadedAt}
-                total += meta.size
                 const legacy = legacyItems.get(meta.guid) ?? meta.itemData
                 const file = files.get(meta.guid)
+                if (file?.keep) kept[meta.guid] = true
+                statuses[meta.guid] = {state: 'downloaded', size: meta.size, downloadedAt: meta.downloadedAt}
+                total += meta.size
                 pinnedCopies[meta.guid] = file?.pinned_audio ?? legacy?.pinned_audio ?? false
                 if (legacy) {
                     itemStore.upsert([legacy])
@@ -254,23 +324,27 @@ export const useDownloadStore = defineStore('downloads', () => {
             totalStorageUsed.value = total
             void navigator.storage?.persist?.()
 
-            // Process any deletions that were scheduled before the page was closed
-            const pendingDeletions = await dbGetAllDeletions(db)
-            for (const record of pendingDeletions) {
-                const remainingMs = new Date(record.delete_after).getTime() - Date.now()
-                if (remainingMs <= 0) {
-                    void deleteDownload(record.guid)
-                } else {
-                    setTimeout(() => void deleteDownload(record.guid), remainingMs)
-                }
+            // Deletions scheduled before the page was closed whose reason has
+            // gone (queued again since); the others keep their deadlines.
+            const wanted = new Set(cleanable.value)
+            for (const guid of [...savedDeadlines.keys()]) {
+                if (wanted.has(guid)) continue
+                savedDeadlines.delete(guid)
+                cancelCleanup(guid)
             }
         } catch (err) {
             report('error', 'Failed to initialize the download store', {error: err})
         }
     }
 
-    async function downloadItem(item: FeedItemPreview) {
+    /**
+     * Download an episode's audio. `keepFinished`: the user asked for this
+     * download itself (rather than queueing the episode), so one that is
+     * already finished is kept until it is finished again.
+     */
+    async function downloadItem(item: FeedItemPreview, {keepFinished = false} = {}) {
         if (!item.enclosure_url || !db) return
+        const keep = keepFinished && item.finished
 
         const abortController = new AbortController()
         statuses[item.guid] = {state: 'downloading', progress: 0, abortController}
@@ -346,8 +420,9 @@ export const useDownloadStore = defineStore('downloads', () => {
             })
             // Whether this file is the pinned audio, as it is now: the item's
             // flag may become true later without this file changing.
-            await dbPutFile(db, {guid: item.guid, pinned_audio: item.pinned_audio})
+            await dbPutFile(db, {guid: item.guid, pinned_audio: item.pinned_audio, ...(keep && {keep})})
             pinnedCopies[item.guid] = item.pinned_audio
+            if (keep) kept[item.guid] = true
             if (!itemStore.items[item.guid]) itemStore.upsert([toRaw(item)])
             itemStore.setPin(item.guid, 'downloaded', true)
 
@@ -386,6 +461,8 @@ export const useDownloadStore = defineStore('downloads', () => {
 
     async function deleteDownload(guid: string) {
         if (!db) return
+        clearTimeout(timers.get(guid))
+        timers.delete(guid)
         try {
             const status = statuses[guid]
             if (typeof status === 'object' && status.state === 'downloaded') {
@@ -400,17 +477,11 @@ export const useDownloadStore = defineStore('downloads', () => {
             }
             statuses[guid] = 'idle'
             delete pinnedCopies[guid]
+            delete kept[guid]
             itemStore.setPin(guid, 'downloaded', false)
         } catch (err) {
             report('error', 'Failed to delete a download', {error: err, details: {feedItemGuid: guid}})
         }
-    }
-
-    async function scheduleDelete(guid: string, delayMs: number) {
-        if (!db) return
-        const deleteAfter = new Date(Date.now() + delayMs).toISOString()
-        await dbPutDeletion(db, {guid, delete_after: deleteAfter})
-        setTimeout(() => void deleteDownload(guid), delayMs)
     }
 
     async function getLocalUrl(guid: string): Promise<string | null> {
@@ -447,7 +518,7 @@ export const useDownloadStore = defineStore('downloads', () => {
         downloadItem,
         cancelDownload,
         deleteDownload,
-        scheduleDelete,
+        release,
         getLocalUrl,
         isDownloaded,
         isPinnedCopy,

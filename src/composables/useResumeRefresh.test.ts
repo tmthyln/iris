@@ -5,6 +5,7 @@ import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
 import {defineComponent, h} from 'vue'
 import client from '../client.ts'
 import {queryDefaults} from '../queryCache.ts'
+import {CLEANUP_DELAY_MS, useDownloadStore} from '../stores/downloads.ts'
 import {useFeedItemStore} from '../stores/feeditems.ts'
 import {useFeedStore} from '../stores/feeds.ts'
 import {useQueueStore} from '../stores/queue.ts'
@@ -131,6 +132,41 @@ describe('on resume (hidden → visible)', () => {
         expect(feedStore.feeds).toEqual([fresh])
         expect(listCalls(false)).toBe(2)   // the first load, and the refetch
         vi.useRealTimers()
+    })
+})
+
+describe('an episode finished on another device', () => {
+    it('leaves the queue, and its download is deleted', async () => {
+        const [item, next] = [makeItem({enclosure_url: 'https://cdn.example.com/a.mp3'}), makeItem()]
+        vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response(new Uint8Array(10)))))
+        URL.createObjectURL = vi.fn(() => 'blob:mock')
+        URL.revokeObjectURL = vi.fn()
+        stubClient('getQueue', ok([item, next]))
+        stubClient('getItemChanges', ok({items: [], next_cursor: null, until: '2026-01-01T00:00:00.000Z'}))
+        const downloadStore = useDownloadStore()
+        const queueStore = useQueueStore()
+        await downloadStore.init()
+        await queueStore.loadQueue()
+        await vi.waitFor(() => expect(downloadStore.isDownloaded(item.guid)).toBe(true))
+        mountResumeRefresh()
+        await flushPromises()
+
+        vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout']})
+        stubClient('getItemChanges', ok({
+            items: [{...item, finished: true, progress: 1, updated_at: '2099-01-01T00:00:00.000Z'}],
+            next_cursor: null,
+            until: '2099-01-01T00:00:00.000Z',
+        }))
+        stubClient('getQueue', ok([next]))
+        await backgroundAndResume()
+        expect(queueStore.guids).toEqual([next.guid])
+        expect(downloadStore.isDownloaded(item.guid)).toBe(true)
+
+        await vi.advanceTimersByTimeAsync(CLEANUP_DELAY_MS)
+        await flushPromises()
+        expect(downloadStore.isDownloaded(item.guid)).toBe(false)
+        vi.useRealTimers()
+        vi.unstubAllGlobals()
     })
 })
 

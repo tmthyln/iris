@@ -117,7 +117,7 @@ function toggleDownload() {
     } else if (typeof s === 'object' && s.state === 'downloaded') {
         void downloadStore.deleteDownload(props.feedItem.guid)
     } else {
-        void downloadStore.downloadItem(props.feedItem)
+        void downloadStore.downloadItem(props.feedItem, {keepFinished: true})
     }
 }
 
