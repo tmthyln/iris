@@ -101,9 +101,9 @@ export async function refreshFeed(feedGuid: string, env: Env, ctx?: ExecutionCon
             continue
         }
 
-        // create and cache feed file
+        // Recorded once its items are handled (below), not here: a recorded
+        // file is never read again, so a failure in between would lose them.
         const feedFile = await createFeedFile(feedSource, fetchResult)
-        await feedFile.persistTo(db, cache_bucket)
 
         const {channel, items} = parseRssText(fetchResult.content)
         if (isMetadataSource) metadataChannel = channel
@@ -146,6 +146,9 @@ export async function refreshFeed(feedGuid: string, env: Env, ctx?: ExecutionCon
             if (storedUnchanged(entity, fingerprints.get(item.guid))) return
             await entity.persistTo(db)
         }, ({item}) => ({feedGuid, feedUrl: feedSource.feed_url, cachedFile: feedFile.cached_file, ...itemFields(item)}))
+
+        // cache the feed file
+        await feedFile.persistTo(db, cache_bucket)
 
         await summarizeIngested(env, items, fingerprints)
         await embedIngested(env, classified.map(({item, content_hash}) => ({guid: item.guid, content_hash})), fingerprints)
@@ -250,6 +253,16 @@ function textValue(value: unknown) {
 const ONE_DAY_MS = 24 * 60 * 60 * 1000
 const THIRTY_DAYS_MS = 30 * ONE_DAY_MS
 
+/**
+ * How far apart snapshot fetches are queued. The Wayback Machine rate-limits,
+ * and a feed can have hundreds of snapshots: fetched all at once, the failures
+ * would use up their few retries while the rest keep it busy.
+ */
+const SNAPSHOT_SPACING_SEC = 5
+
+/** The longest delay Cloudflare Queues accepts (12 hours). */
+const MAX_QUEUE_DELAY_SEC = 12 * 60 * 60
+
 export async function planFeedArchives(feedGuid: string, env: Env) {
     const db = env.DB
     const feed = await ServerFeed.get(db, feedGuid)
@@ -284,6 +297,7 @@ export async function planFeedArchives(feedGuid: string, env: Env) {
     // clamp interval to [1 day, 30 days]
     intervalMs = Math.max(ONE_DAY_MS, Math.min(THIRTY_DAYS_MS, intervalMs))
 
+    let delaySeconds = 0
     for (const feedSource of nonArchiveSources) {
         const snapshots = await fetchArchiveList(feedSource.feed_url)
         if (snapshots.length === 0) continue
@@ -298,7 +312,8 @@ export async function planFeedArchives(feedGuid: string, env: Env) {
                 feedGuid,
                 timestamp: snapshot.timestamp,
                 snapshotUrl,
-            } satisfies FetchArchiveSnapshotTask))
+            } satisfies FetchArchiveSnapshotTask), {delaySeconds})
+            delaySeconds = Math.min(delaySeconds + SNAPSHOT_SPACING_SEC, MAX_QUEUE_DELAY_SEC)
         }
     }
 }
@@ -358,6 +373,20 @@ export function waybackTimestampToMs(timestamp: number): number {
     return new Date(`${year}-${month}-${day}T${hour}:${min}:${sec}Z`).getTime()
 }
 
+/**
+ * Whether asking again later could succeed: a timeout, rate limiting (the
+ * Wayback Machine's answer to too many requests) or a server error.
+ */
+function isTransientStatus(status: number) {
+    return status === 408 || status === 425 || status === 429 || status >= 500
+}
+
+/**
+ * Fetch one archived copy of a feed and store the items not stored yet.
+ * Throws on a failure that may pass (network, rate limiting, server errors,
+ * items D1 didn't store), so the queue delivers the task again. Only a snapshot
+ * that can never be read (missing, or not RSS) is given up on.
+ */
 export async function fetchArchiveSnapshot(task: FetchArchiveSnapshotTask, env: Env) {
     const db = env.DB
     const cache_bucket = env.RSS_CACHE_BUCKET
@@ -371,11 +400,12 @@ export async function fetchArchiveSnapshot(task: FetchArchiveSnapshotTask, env: 
         response = await fetch(task.snapshotUrl)
     } catch (err) {
         log.warn('Failed to fetch archive snapshot', {snapshotUrl: task.snapshotUrl, error: err})
-        return
+        throw err
     }
 
     if (!response.ok) {
         log.warn('Archive snapshot returned an error status', {snapshotUrl: task.snapshotUrl, status: response.status})
+        if (isTransientStatus(response.status)) throw new Error(`Archive snapshot answered ${response.status}`)
         return
     }
 
@@ -410,7 +440,8 @@ export async function fetchArchiveSnapshot(task: FetchArchiveSnapshotTask, env: 
         await archiveSource.persistTo(db)
     }
 
-    // create and persist feed file
+    // The feed file, recorded once every item is stored: a recorded file is
+    // skipped from then on, by a redelivered task too.
     const filename = `cached-file-${await sha256Encode(task.snapshotUrl)}-${task.timestamp}.rss`
     const feedFile = new ServerFeedFile({
         feed_url: task.snapshotUrl,
@@ -419,7 +450,6 @@ export async function fetchArchiveSnapshot(task: FetchArchiveSnapshotTask, env: 
         cached_file: filename,
         sha256_hash: contentHash,
     }, content)
-    await feedFile.persistTo(db, cache_bucket)
 
     // Items already stored are left as they are (ON CONFLICT DO NOTHING), so
     // only the ones this snapshot adds can need a summary.
@@ -429,10 +459,14 @@ export async function fetchArchiveSnapshot(task: FetchArchiveSnapshotTask, env: 
     // (and so does their search row, which an old snapshot's copy would
     // otherwise overwrite). ON CONFLICT still covers a concurrent insert.
     const added = parsed.items.filter(item => !known.has(item.guid))
-    await persistItems(added, async item => {
+    const failed = await persistItems(added, async item => {
         const entity = await createFeedItem(feed, item)
         await entity.defer().persistTo(db)
     }, item => ({feedGuid: task.feedGuid, feedUrl: task.snapshotUrl, cachedFile: filename, ...itemFields(item)}))
+    // No refresh sees an old snapshot's items again, so a lost write stays lost.
+    if (failed > 0) throw new Error(`Failed to store ${failed} of ${added.length} archived items`)
+
+    await feedFile.persistTo(db, cache_bucket)
 
     await summarizeIngested(env, added, known)
     await embedIngested(env, added, known)
@@ -453,15 +487,20 @@ const ITEM_WRITE_CONCURRENCY = 8
  * Write `entries` a few at a time. A failed write doesn't stop the others; it
  * is logged with `describe`'s fields (which feed, file and item), and the
  * next refresh that sees the item writes it again (`storedUnchanged`).
+ * Answers how many writes failed.
  */
 async function persistItems<T>(entries: readonly T[], write: (entry: T) => Promise<void>, describe: (entry: T) => Record<string, unknown>) {
+    let failed = 0
     for (let i = 0; i < entries.length; i += ITEM_WRITE_CONCURRENCY) {
         const batch = entries.slice(i, i + ITEM_WRITE_CONCURRENCY)
         const results = await Promise.allSettled(batch.map(write))
         results.forEach((result, j) => {
-            if (result.status === 'rejected') log.error('Failed to store a feed item', {...describe(batch[j]), error: result.reason})
+            if (result.status !== 'rejected') return
+            failed++
+            log.error('Failed to store a feed item', {...describe(batch[j]), error: result.reason})
         })
     }
+    return failed
 }
 
 /** What identifies an incoming item in a log line. */

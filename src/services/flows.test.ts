@@ -249,6 +249,28 @@ describe('refreshFeed', () => {
         expect(await notifications()).toEqual([])
     })
 
+    test('does not record a file whose items it failed to handle, so the next refresh reads it again', async () => {
+        await seedFeed({guid: 'feed-a'})
+        await seedFeedSource('feed-a', {feed_url: SOURCE_URL})
+        const body = await rssResponse([{guid: 'ep-1', title: 'Episode 1', pubDate: pubDate(1)}]).text()
+        const {env: testEnvironment} = testEnv()
+        await db.prepare('ALTER TABLE text_search_key RENAME TO text_search_key_away').run()  // the fingerprint query fails
+
+        try {
+            mockFetch({[SOURCE_URL]: new Response(body)})
+            await expect(refreshFeed('feed-a', testEnvironment)).rejects.toThrow()
+            expect(await countRows('feed_file')).toBe(0)
+        } finally {
+            await db.prepare('ALTER TABLE text_search_key_away RENAME TO text_search_key').run()
+        }
+
+        vi.unstubAllGlobals()
+        mockFetch({[SOURCE_URL]: new Response(body)})
+        await refreshFeed('feed-a', testEnvironment)
+        expect(await countRows('feed_item')).toBe(1)
+        expect(await countRows('feed_file')).toBe(1)
+    })
+
     test('queues a preview summary for items with a long description only', async () => {
         await seedFeed({guid: 'feed-a'})
         await seedFeedSource('feed-a', {feed_url: SOURCE_URL})
@@ -880,8 +902,8 @@ describe('planFeedArchives', () => {
         expect(calls).toHaveLength(1)
         expect(calls[0].url).toContain(`url=${encodeURIComponent(SOURCE_URL)}`)
         expect(queue.messages).toEqual([
-            {body: {type: 'fetch-archive-snapshot', feedSourceUrl: SOURCE_URL, feedGuid: 'feed-a', timestamp: 20240101000000, snapshotUrl: `https://web.archive.org/web/20240101000000id_/${SOURCE_URL}`}, options: undefined},
-            {body: {type: 'fetch-archive-snapshot', feedSourceUrl: SOURCE_URL, feedGuid: 'feed-a', timestamp: 20240105000000, snapshotUrl: `https://web.archive.org/web/20240105000000id_/${SOURCE_URL}`}, options: undefined},
+            {body: {type: 'fetch-archive-snapshot', feedSourceUrl: SOURCE_URL, feedGuid: 'feed-a', timestamp: 20240101000000, snapshotUrl: `https://web.archive.org/web/20240101000000id_/${SOURCE_URL}`}, options: {delaySeconds: 0}},
+            {body: {type: 'fetch-archive-snapshot', feedSourceUrl: SOURCE_URL, feedGuid: 'feed-a', timestamp: 20240105000000, snapshotUrl: `https://web.archive.org/web/20240105000000id_/${SOURCE_URL}`}, options: {delaySeconds: 5}},
         ])
     })
 
@@ -1004,20 +1026,11 @@ describe('fetchArchiveSnapshot', () => {
         expect((await ServerFeed.get(db, 'feed-a'))!.update_frequency).toBeCloseTo(10)
     })
 
-    test('gives up when the snapshot cannot be fetched, is not ok, or is not RSS', async () => {
+    test('gives up on a snapshot that is missing or is not RSS', async () => {
         await seedFeed({guid: 'feed-a'})
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
         const {env: testEnvironment} = testEnv()
 
-        mockFetch({})  // unknown URL → fetch rejects
-        await fetchArchiveSnapshot(task, testEnvironment)
-        expect(warn).toHaveBeenLastCalledWith(expect.objectContaining({
-            message: 'Failed to fetch archive snapshot',
-            snapshotUrl: SNAPSHOT_URL,
-            error: expect.objectContaining({message: expect.stringContaining('Unexpected fetch')}),
-        }))
-
-        vi.unstubAllGlobals()
         mockFetch({[SNAPSHOT_URL]: new Response('gone', {status: 404})})
         await fetchArchiveSnapshot(task, testEnvironment)
         expect(warn).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -1034,6 +1047,67 @@ describe('fetchArchiveSnapshot', () => {
         expect(await countRows('feed_source')).toBe(0)
         expect(await countRows('feed_file')).toBe(0)
         expect(await countRows('feed_item')).toBe(0)
+    })
+
+    test('throws when the fetch fails or is refused for now, so the queue retries it', async () => {
+        await seedFeed({guid: 'feed-a'})
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+        const {env: testEnvironment} = testEnv()
+
+        mockFetch({})  // unknown URL → fetch rejects
+        await expect(fetchArchiveSnapshot(task, testEnvironment)).rejects.toThrow('Unexpected fetch')
+        expect(warn).toHaveBeenLastCalledWith(expect.objectContaining({message: 'Failed to fetch archive snapshot', snapshotUrl: SNAPSHOT_URL}))
+
+        for (const status of [429, 503]) {
+            vi.unstubAllGlobals()
+            mockFetch({[SNAPSHOT_URL]: new Response('later', {status})})
+            await expect(fetchArchiveSnapshot(task, testEnvironment)).rejects.toThrow(`answered ${status}`)
+        }
+        expect(await countRows('feed_file')).toBe(0)
+
+        vi.unstubAllGlobals()
+        mockFetch({[SNAPSHOT_URL]: new Response(snapshotRss([{guid: 'ep-1', title: 'Episode 1', pubDate: pubDate(1)}]))})
+        await fetchArchiveSnapshot(task, testEnvironment)  // the redelivery
+        expect(await countRows('feed_item')).toBe(1)
+    })
+
+    test('throws when an item could not be stored, and stores it on the retry', async () => {
+        await seedFeed({guid: 'feed-a'})
+        vi.spyOn(console, 'error').mockImplementation(() => {})
+        const content = snapshotRss([
+            {guid: 'ep-1', title: 'Episode 1', pubDate: pubDate(1)},
+            {guid: 'ep-2', title: 'Episode 2', pubDate: pubDate(2)},
+        ])
+        const {env: testEnvironment} = testEnv()
+        await db.prepare(`CREATE TRIGGER fail_ep_2 BEFORE INSERT ON feed_item WHEN NEW.guid = 'ep-2' BEGIN SELECT RAISE(ABORT, 'overloaded'); END`).run()
+
+        try {
+            mockFetch({[SNAPSHOT_URL]: new Response(content)})
+            await expect(fetchArchiveSnapshot(task, testEnvironment)).rejects.toThrow('Failed to store 1 of 2 archived items')
+            expect(await countRows('feed_item')).toBe(1)
+            expect(await countRows('feed_file')).toBe(0)
+        } finally {
+            await db.prepare('DROP TRIGGER fail_ep_2').run()
+        }
+
+        vi.unstubAllGlobals()
+        mockFetch({[SNAPSHOT_URL]: new Response(content)})
+        await fetchArchiveSnapshot(task, testEnvironment)
+        expect(await countRows('feed_item')).toBe(2)
+        expect(await countRows('feed_file')).toBe(1)
+    })
+
+    test('stores every item of a snapshot in which one has a blank <guid>', async () => {
+        await seedFeed({guid: 'feed-a'})
+        const content = snapshotRss([{guid: 'ep-1', title: 'Episode 1', pubDate: pubDate(1)}])
+            .replace('</channel>', '<item><guid isPermaLink="false"></guid><title>Blank</title><link>https://example.com/blank</link></item></channel>')
+        mockFetch({[SNAPSHOT_URL]: new Response(content)})
+        const {env: testEnvironment} = testEnv()
+
+        await fetchArchiveSnapshot(task, testEnvironment)
+
+        const items = await db.prepare('SELECT guid FROM feed_item ORDER BY guid').all<{guid: string}>()
+        expect(items.results.map(i => i.guid)).toEqual(['ep-1', 'https://example.com/blank'])
     })
 
     test('creates the archive source, caches the file and persists the items', async () => {
