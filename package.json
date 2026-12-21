@@ -63,6 +63,15 @@
   "overrides": {
     "vite-plugin-vue-devtools": {
       "vite-plugin-inspect": "12.1.0"
+    },
+    "workbox-build": {
+      "glob": "^14.0.6"
+    },
+    "js-beautify": {
+      "glob": "^14.0.6"
+    },
+    "editorconfig": {
+      "minimatch": "^11.0.8"
     }
   },
   "allowScripts": {
