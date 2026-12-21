@@ -12,6 +12,7 @@ import {
     FeedItemSchema,
     FeedSchema,
     FindResultSchema,
+    FeedCoverageSchema,
     NotificationSchema,
     StreamSchema,
     TranscriptFullSchema,
@@ -63,6 +64,7 @@ describe('responses match their schemas', () => {
     test('feeds', async () => {
         conforms(z.array(FeedSchema).nonempty(), await send('/api/feed'))
         conforms(FeedSchema, await send('/api/feed/pod'))
+        conforms(FeedCoverageSchema, await send('/api/feed/pod/coverage'))
     })
 
     test('item lists, as cursor pages', async () => {

@@ -6,7 +6,8 @@ import {log} from "./utils/log";
 import {encodeCursor, type ItemCursor, keyset, type SortOrder, toPage} from "./utils/cursor";
 import {BUILTIN_STREAMS, builtinStream, type ItemFilter, type StreamSort} from "../lib/streams";
 import {parseItemFilter} from "../lib/schemas/filter";
-import type {ClientStream} from "../lib/schemas/responses";
+import type {ClientFeedCoverage, ClientStream} from "../lib/schemas/responses";
+import {coversFrom} from "./utils/covers-from";
 
 export async function getAdjacentFeedItems(db: D1Database, guid: string) {
     const current = await db
@@ -84,7 +85,7 @@ export async function getFeeds(db: D1Database) {
         .prepare(`
             SELECT feed.*,
                    EXISTS(SELECT 1 FROM feed_item WHERE feed_item.source_feed = feed.guid AND feed_item.finished = FALSE) AS has_unread,
-                   EXISTS(SELECT 1 FROM feed_source WHERE referenced_feed = feed.guid AND archive = TRUE) AS has_archives
+                   EXISTS(SELECT 1 FROM feed_source WHERE referenced_feed = feed.guid AND kind <> 'live') AS has_archives
             FROM feed
             WHERE feed.active = TRUE
             ORDER BY (SELECT MAX(feed_item.date) FROM feed_item WHERE feed_item.source_feed = feed.guid) DESC`)
@@ -103,7 +104,7 @@ export async function getUpdatableFeedSources(db: D1Database, feedGuid: string) 
         .prepare(`
             SELECT feed_source.* FROM feed_source
             JOIN feed ON feed.guid = feed_source.referenced_feed
-            WHERE referenced_feed = ? AND actively_updating = true AND archive = false
+            WHERE referenced_feed = ? AND actively_updating = true AND kind = 'live'
             ORDER BY feed_source.primary_source DESC,
                      feed_source.feed_url = feed.source_url DESC,
                      feed_source.feed_url
@@ -233,6 +234,89 @@ export async function getFeedFilesForFeed(db: D1Database, feedGuid: string) {
         .all<RawFeedFile>()
 
     return results.map(item => new ServerFeedFile(item))
+}
+
+/**
+ * Note that a file's content was still what its source answered at `at`: it
+ * covers the time up to then too. Not for a file that covers nothing.
+ */
+export async function extendFileCoverage(db: D1Database, file: ServerFeedFile, at: Date) {
+    await db
+        .prepare(`
+            UPDATE feed_file SET covers_to = ?1
+            WHERE id = ?2 AND covers_to < ?1 AND (covers_from IS NULL OR covers_from < covers_to)`)
+        .bind(at.toISOString(), file.id)
+        .run()
+}
+
+/** Record how far back a stored file covers. */
+export async function setFileCoverage(db: D1Database, file: ServerFeedFile, from: Date) {
+    await db
+        .prepare('UPDATE feed_file SET covers_from = ? WHERE id = ?')
+        .bind(from.toISOString(), file.id)
+        .run()
+}
+
+/**
+ * Give files stored without `covers_to` (by the Worker from before migration
+ * 0023, while it still ran) the time they were fetched, so they get measured.
+ */
+export async function adoptFileCoverage(db: D1Database, feedGuid: string) {
+    await db
+        .prepare('UPDATE feed_file SET covers_to = fetched_at WHERE referenced_feed = ? AND covers_from IS NULL AND covers_to IS NULL')
+        .bind(feedGuid)
+        .run()
+}
+
+/**
+ * A feed's unmeasured file captured first from `touching` on, or last before
+ * `before` (null: its latest one).
+ */
+export async function nextUnmeasuredFile(
+    db: D1Database, feedGuid: string, position: {touching: Date} | {before: Date | null},
+) {
+    const [condition, order, moment] = 'touching' in position
+        ? ['covers_to >= ?', 'ASC', position.touching.toISOString()]
+        : ['covers_to < ?', 'DESC', position.before?.toISOString() ?? '9999']
+    const rawFeedFile = await db
+        .prepare(`
+            SELECT * FROM feed_file
+            WHERE referenced_feed = ? AND covers_from IS NULL AND ${condition}
+            ORDER BY covers_to ${order} LIMIT 1`)
+        .bind(feedGuid, moment)
+        .first<RawFeedFile>()
+
+    return rawFeedFile !== null ? new ServerFeedFile(rawFeedFile) : null
+}
+
+/**
+ * The time a feed's measured files cover, and the gaps in it, oldest first:
+ * from the end of what is covered so far to the start of the next file.
+ */
+export async function getFeedCoverage(db: D1Database, feedGuid: string): Promise<ClientFeedCoverage> {
+    const measured = 'FROM feed_file WHERE referenced_feed = ? AND covers_from < covers_to'
+    const [bounds, gaps, unmeasured] = await db.batch<Record<string, unknown>>([
+        db.prepare(`SELECT MIN(covers_from) AS covers_from, MAX(covers_to) AS covers_to ${measured}`).bind(feedGuid),
+        db.prepare(`
+            SELECT covered_to AS gap_from, covers_from AS gap_to
+            FROM (
+                SELECT covers_from, MAX(covers_to) OVER (
+                    ORDER BY covers_from ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+                ) AS covered_to
+                ${measured}
+            )
+            WHERE covers_from > covered_to
+            ORDER BY covers_from`).bind(feedGuid),
+        db.prepare('SELECT COUNT(*) AS count FROM feed_file WHERE referenced_feed = ? AND covers_from IS NULL').bind(feedGuid),
+    ])
+    const {covers_from, covers_to} = bounds.results[0] as {covers_from: string | null, covers_to: string | null}
+
+    return {
+        covers_from,
+        covers_to,
+        gaps: (gaps.results as {gap_from: string, gap_to: string}[]).map(({gap_from, gap_to}) => ({from: gap_from, to: gap_to})),
+        unmeasured_files: (unmeasured.results[0] as {count: number}).count,
+    }
 }
 
 export interface FeedItemFingerprint {
@@ -531,22 +615,25 @@ export function createFeedSource(feed: ServerFeed, channelData: ChannelData, fet
         actively_updating: true,
         last_updated: channelData.last_updated,
         last_fetched: fetchResult.metadata.timestamp,
-        archive: false,
+        kind: 'live',
         primary_source: false,
     })
 }
 
 export async function createFeedFile(
-    feedSource: ServerFeedSource, fetchResult: FetchSuccessFileResult,
+    feedSource: ServerFeedSource, fetchResult: FetchSuccessFileResult, items: readonly ChannelItemData[],
 ) {
-    const filename = `cached-file-${await sha256Encode(fetchResult.metadata.requestUrl)}-${new Date(fetchResult.metadata.timestamp).getTime()}.rss`
+    const fetchedAt = new Date(fetchResult.metadata.timestamp)
+    const filename = `cached-file-${await sha256Encode(fetchResult.metadata.requestUrl)}-${fetchedAt.getTime()}.rss`
 
     return new ServerFeedFile({
         feed_url: feedSource.feed_url,
-        fetched_at: fetchResult.metadata.timestamp,
+        fetched_at: fetchedAt,
         referenced_feed: feedSource.referenced_feed,
         cached_file: filename,
         sha256_hash: fetchResult.metadata.sha256Hash,
+        covers_from: coversFrom(items, fetchedAt),
+        covers_to: fetchedAt,
     }, fetchResult.content)
 }
 

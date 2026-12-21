@@ -167,10 +167,8 @@ describe('queue', () => {
 
         await worker.queue(batch([msg]), testenv, createExecutionContext())
 
-        const file = await db.prepare('SELECT feed_url, referenced_feed FROM feed_file').first<{feed_url: string, referenced_feed: string}>()
-        expect(file).toEqual({feed_url: SNAPSHOT_URL, referenced_feed: 'feed-a'})
-        const source = await db.prepare('SELECT archive FROM feed_source WHERE feed_url = ?').bind(SNAPSHOT_URL).first<{archive: number}>()
-        expect(source?.archive).toBe(1)
+        const file = await db.prepare('SELECT request_url, kind FROM feed_file JOIN feed_source USING (feed_url)').first<{request_url: string, kind: string}>()
+        expect(file).toEqual({request_url: SNAPSHOT_URL, kind: 'wayback'})
         expect(await countRows('feed_item')).toBe(2)
         expect(msg.ack).toHaveBeenCalledTimes(1)
     })

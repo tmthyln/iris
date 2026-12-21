@@ -34,6 +34,20 @@ export const FeedSchema = z.strictObject({
     has_archives: z.boolean(),
 })
 
+/**
+ * How complete a feed's history is (src/services/coverage.ts): the time its
+ * files cover, and the gaps in it, where posts may be missing. Files not
+ * measured yet (`unmeasured_files`) are left out, so gaps are only certain once
+ * the feed has been measured. Some files always stay unmeasured: the ones the
+ * measured ones make redundant.
+ */
+export const FeedCoverageSchema = z.strictObject({
+    covers_from: isoDate.nullable(),
+    covers_to: isoDate.nullable(),
+    gaps: z.array(z.strictObject({from: isoDate, to: isoDate})),
+    unmeasured_files: z.number(),
+})
+
 export const FeedItemPreviewSchema = z.strictObject({
     guid: z.string(),
     source_feed: z.string(),
@@ -126,6 +140,7 @@ export const FindResultSchema = z.strictObject({
 })
 
 export type ClientFeed = z.output<typeof FeedSchema>
+export type ClientFeedCoverage = z.output<typeof FeedCoverageSchema>
 export type ClientFeedItemPreview = z.output<typeof FeedItemPreviewSchema>
 export type ClientFeedItem = z.output<typeof FeedItemSchema>
 export type ClientTranscript = z.output<typeof TranscriptSchema>

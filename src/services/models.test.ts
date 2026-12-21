@@ -141,7 +141,7 @@ describe('ServerFeed', () => {
         expect(await ServerFeed.get(db, 'nope')).toBeNull()
 
         await seedFeed({guid: 'feed-a'})
-        await new ServerFeedSource(rawFeedSource('feed-a', {archive: true})).persistTo(db)
+        await new ServerFeedSource(rawFeedSource('feed-a', {kind: 'wayback'})).persistTo(db)
         expect((await ServerFeed.get(db, 'feed-a'))!.has_archives).toBe(true)
     })
 
@@ -186,14 +186,14 @@ describe('toClientFeed', () => {
  *****************************************************************************/
 
 describe('ServerFeedSource', () => {
-    test('normalises booleans and dates, defaulting actively_updating and archive', () => {
+    test('normalises booleans and dates, defaulting actively_updating and kind', () => {
         const raw = rawFeedSource('feed-a', {primary_source: 1, last_updated: '2024-01-02T00:00:00.000Z'})
         delete (raw as Partial<typeof raw>).actively_updating
-        delete (raw as Partial<typeof raw>).archive
+        delete (raw as Partial<typeof raw>).kind
         const source = new ServerFeedSource(raw)
 
         expect(source.actively_updating).toBe(true)
-        expect(source.archive).toBe(false)
+        expect(source.kind).toBe('live')
         expect(source.primary_source).toBe(true)
         expect(source.last_updated).toEqual(new Date('2024-01-02T00:00:00.000Z'))
     })
@@ -201,12 +201,12 @@ describe('ServerFeedSource', () => {
     test('persistTo inserts, then updates every column but the key', async () => {
         await seedFeed({guid: 'feed-a'})
         await seedFeed({guid: 'feed-b'})
-        await new ServerFeedSource(rawFeedSource('feed-a', {feed_url: 'https://src', archive: false})).persistTo(db)
-        await new ServerFeedSource(rawFeedSource('feed-b', {feed_url: 'https://src', archive: true, actively_updating: false})).persistTo(db)
+        await new ServerFeedSource(rawFeedSource('feed-a', {feed_url: 'https://src', kind: 'live'})).persistTo(db)
+        await new ServerFeedSource(rawFeedSource('feed-b', {feed_url: 'https://src', kind: 'wayback', actively_updating: false})).persistTo(db)
 
         const stored = (await ServerFeedSource.get(db, 'https://src'))!
         expect(stored.referenced_feed).toBe('feed-b')
-        expect(stored.archive).toBe(true)
+        expect(stored.kind).toBe('wayback')
         expect(stored.actively_updating).toBe(false)
         expect(await countRows('feed_source')).toBe(1)
     })
@@ -241,7 +241,7 @@ describe('ServerFeedFile', () => {
         await file.persistTo(db, bucket)
 
         expect(await (await bucket.get('cached-1.rss'))!.text()).toBe('<rss/>')
-        const stored = await ServerFeedFile.get(db, 'https://src', new Date('2024-03-04T05:06:07.000Z'))
+        const stored = await ServerFeedFile.getByContentHash(db, 'hash-1')
         expect(stored).toMatchObject({feed_url: 'https://src', cached_file: 'cached-1.rss', sha256_hash: 'hash-1'})
         expect(stored!.fetched_at).toEqual(new Date('2024-03-04T05:06:07.000Z'))
     })
@@ -254,6 +254,19 @@ describe('ServerFeedFile', () => {
 
         expect(await bucket.get('other.rss')).toBeNull()
         expect((await ServerFeedFile.getByContentHash(db, 'h'))!.cached_file).toBe('c.rss')
+    })
+
+    test('keeps what was requested and what it covers, defaulting to the source itself and nothing', async () => {
+        await seedSource()
+        const data = {feed_url: 'https://src', fetched_at: dateAt(1), referenced_feed: 'feed-a', cached_file: 'c.rss', sha256_hash: 'live'}
+        await new ServerFeedFile(data).persistTo(db, bucket)
+        await new ServerFeedFile({...data, sha256_hash: 'page', request_url: 'https://src?paged=2', covers_from: dateAt(0), covers_to: dateAt(1)}).persistTo(db, bucket)
+
+        expect(await ServerFeedFile.getByContentHash(db, 'live')).toMatchObject({request_url: 'https://src', covers_from: null, covers_to: null})
+        // read at the same moment from the same source, and still a file of its own
+        expect(await ServerFeedFile.getByContentHash(db, 'page'))
+            .toMatchObject({feed_url: 'https://src', request_url: 'https://src?paged=2', covers_from: new Date(dateAt(0)), covers_to: new Date(dateAt(1))})
+        expect((await db.prepare('SELECT request_url FROM feed_file ORDER BY id').all()).results).toEqual([{request_url: null}, {request_url: 'https://src?paged=2'}])
     })
 
     test('text() returns the in-memory text or reads it from the bucket', async () => {
@@ -271,8 +284,7 @@ describe('ServerFeedFile', () => {
         expect(await file.text(bucket)).toBe('<from-bucket/>')
     })
 
-    test('get and getByContentHash return null when nothing matches', async () => {
-        expect(await ServerFeedFile.get(db, 'https://src', new Date())).toBeNull()
+    test('getByContentHash returns null when nothing matches', async () => {
         expect(await ServerFeedFile.getByContentHash(db, 'nope')).toBeNull()
     })
 })

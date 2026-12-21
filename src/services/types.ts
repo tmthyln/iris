@@ -19,6 +19,13 @@ export interface FetchArchiveSnapshotTask {
     readonly snapshotUrl: string
 }
 
+/** Measure the feed's files from before coverage was recorded, from `before` back (see coverage.ts). */
+export interface MeasureFeedCoverageTask {
+    readonly type: 'measure-feed-coverage'
+    readonly feedGuid: string
+    readonly before?: string
+}
+
 export interface SummarizeFeedItemTask {
     readonly type: 'summarize-feed-item'
     readonly feedItemGuid: string
@@ -34,7 +41,7 @@ export interface Traced {
     readonly trace?: TaskTrace
 }
 
-export type FeedProcessingTask = (RefreshFeedTask | PlanFeedArchivesTask | FetchArchiveSnapshotTask | SummarizeFeedItemTask | EmbedFeedItemTask) & Traced
+export type FeedProcessingTask = (RefreshFeedTask | PlanFeedArchivesTask | FetchArchiveSnapshotTask | MeasureFeedCoverageTask | SummarizeFeedItemTask | EmbedFeedItemTask) & Traced
 
 export interface FetchSuccessFileResult {
     readonly status: 'success'

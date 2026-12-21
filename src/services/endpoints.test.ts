@@ -262,7 +262,7 @@ describe('POST /api/feed', () => {
         expect(feed).toMatchObject({guid: 'blog-guid', title: 'My Blog', input_url: url, source_url: 'https://example.com/blog/rss', type: 'blog'})
 
         const source = await db.prepare('SELECT * FROM feed_source').first<Record<string, unknown>>()
-        expect(source).toMatchObject({feed_url: url, referenced_feed: 'blog-guid', archive: 0, actively_updating: 1})
+        expect(source).toMatchObject({feed_url: url, referenced_feed: 'blog-guid', kind: 'live', actively_updating: 1})
 
         const file = await db.prepare('SELECT * FROM feed_file').first<{cached_file: string, referenced_feed: string, fetched_at: string}>()
         expect(file!.referenced_feed).toBe('blog-guid')
@@ -1173,6 +1173,17 @@ describe('command routes', () => {
         expect(response.status).toBe(202)
         expect(await response.text()).toBe('')
         expect(queue.tasks()).toEqual([{type: 'refresh-feed', feedGuid: 'feed-a'}])
+    })
+
+    test('measure-coverage enqueues a task per feed', async () => {
+        await seedFeed({guid: 'feed-a'})
+        const {env, queue} = testEnv()
+
+        const response = await app.request('/api/command/measure-coverage', {method: 'POST'}, env)
+
+        expect(response.status).toBe(202)
+        expect(await response.json()).toEqual({queuedCount: 1})
+        expect(queue.tasks()).toEqual([{type: 'measure-feed-coverage', feedGuid: 'feed-a'}])
     })
 
     test('plan-feed-archives enqueues a planning task for a known feed', async () => {

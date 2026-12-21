@@ -408,7 +408,7 @@ describe('refreshFeed', () => {
 
     test('skips sources that are archives or not actively updating', async () => {
         await seedFeed({guid: 'feed-a'})
-        await seedFeedSource('feed-a', {feed_url: SOURCE_URL, archive: true})
+        await seedFeedSource('feed-a', {feed_url: SOURCE_URL, kind: 'wayback'})
         await seedFeedSource('feed-a', {feed_url: SOURCE_URL_2, actively_updating: false})
         const {fetchMock} = mockFetch({})
         const {env: testEnvironment} = testEnv()
@@ -884,7 +884,7 @@ describe('planFeedArchives', () => {
         await planFeedArchives('feed-a', testEnvironment)  // no sources at all
 
         await seedFeedSource('feed-a', {feed_url: SOURCE_URL})
-        await seedFeedSource('feed-a', {feed_url: 'https://web.archive.org/web/1id_/x', archive: true})
+        await seedFeedSource('feed-a', {feed_url: 'https://web.archive.org/web/1id_/x', kind: 'wayback'})
         await planFeedArchives('feed-a', testEnvironment)  // archive source exists
 
         expect(fetchMock).not.toHaveBeenCalled()
@@ -991,6 +991,7 @@ describe('planFeedArchives', () => {
 
 describe('fetchArchiveSnapshot', () => {
     const SNAPSHOT_URL = `https://web.archive.org/web/20240101000000id_/${SOURCE_URL}`
+    const WAYBACK_SOURCE = `https://web.archive.org/web/*/${SOURCE_URL}`
     const task = {
         type: 'fetch-archive-snapshot' as const,
         feedSourceUrl: SOURCE_URL,
@@ -1113,20 +1114,23 @@ describe('fetchArchiveSnapshot', () => {
     test('creates the archive source, caches the file and persists the items', async () => {
         await seedFeed({guid: 'feed-a'})
         const content = snapshotRss([
-            {guid: 'ep-1', title: 'Episode 1', pubDate: pubDate(1)},
-            {guid: 'ep-2', title: 'Episode 2', pubDate: pubDate(2)},
+            {guid: 'ep-2', title: 'Episode 2', pubDate: pubDate(-1)},
+            {guid: 'ep-1', title: 'Episode 1', pubDate: pubDate(-2)},
         ])
         mockFetch({[SNAPSHOT_URL]: new Response(content)})
         const {env: testEnvironment} = testEnv()
 
         await fetchArchiveSnapshot(task, testEnvironment)
 
-        const source = await db.prepare('SELECT * FROM feed_source').first<{feed_url: string, referenced_feed: string, archive: number, actively_updating: number, primary_source: number}>()
-        expect(source).toMatchObject({feed_url: SNAPSHOT_URL, referenced_feed: 'feed-a', archive: 1, actively_updating: 0, primary_source: 0})
+        const source = await db.prepare('SELECT * FROM feed_source').first<{feed_url: string, referenced_feed: string, kind: string, actively_updating: number, primary_source: number}>()
+        expect(source).toMatchObject({feed_url: WAYBACK_SOURCE, referenced_feed: 'feed-a', kind: 'wayback', actively_updating: 0, primary_source: 0})
 
         const file = await db.prepare('SELECT * FROM feed_file').first<{feed_url: string, referenced_feed: string, cached_file: string, sha256_hash: string}>()
         expect(file).toEqual(expect.objectContaining({
-            feed_url: SNAPSHOT_URL,
+            feed_url: WAYBACK_SOURCE,
+            request_url: SNAPSHOT_URL,
+            covers_from: dateAt(-2),
+            covers_to: '2024-01-01T00:00:00.000Z',
             referenced_feed: 'feed-a',
             cached_file: `cached-file-${await sha256Encode(SNAPSHOT_URL)}-20240101000000.rss`,
             sha256_hash: await sha256Encode(content),

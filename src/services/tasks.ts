@@ -1,3 +1,4 @@
+import {measureFeedCoverage} from './coverage'
 import {embedFeedItem} from './embeddings'
 import {fetchArchiveSnapshot, planFeedArchives, refreshFeed} from './flows'
 import {summarizeFeedItem} from './summary'
@@ -26,6 +27,9 @@ export async function runTask(task: FeedProcessingTask, env: Env, ctx?: Executio
             return
         case 'fetch-archive-snapshot':
             await fetchArchiveSnapshot(task, env)
+            return
+        case 'measure-feed-coverage':
+            await measureFeedCoverage(task.feedGuid, env, task.before)
             return
         case 'summarize-feed-item':
             await summarizeFeedItem(task.feedItemGuid, env)

@@ -219,10 +219,10 @@ describe('getFeeds', () => {
 
     test('reports has_archives from the feed sources', async () => {
         await seedFeed({guid: 'plain'})
-        await seedFeedSource('plain', {archive: false})
+        await seedFeedSource('plain', {kind: 'live'})
         await seedFeed({guid: 'archived'})
-        await seedFeedSource('archived', {archive: false})
-        await seedFeedSource('archived', {archive: true})
+        await seedFeedSource('archived', {kind: 'live'})
+        await seedFeedSource('archived', {kind: 'wayback'})
 
         const archives = Object.fromEntries((await getFeeds(db)).map(feed => [feed.guid, feed.has_archives]))
         expect(archives).toEqual({plain: false, archived: true})
@@ -259,10 +259,10 @@ describe('getUpdatableFeedSources', () => {
     test('returns only live, actively updating sources of the feed', async () => {
         await seedFeed({guid: 'feed-a'})
         await seedFeed({guid: 'feed-b'})
-        await seedFeedSource('feed-a', {feed_url: 'https://a/live', actively_updating: true, archive: false})
-        await seedFeedSource('feed-a', {feed_url: 'https://a/archive', actively_updating: true, archive: true})
-        await seedFeedSource('feed-a', {feed_url: 'https://a/stale', actively_updating: false, archive: false})
-        await seedFeedSource('feed-b', {feed_url: 'https://b/live', actively_updating: true, archive: false})
+        await seedFeedSource('feed-a', {feed_url: 'https://a/live', actively_updating: true, kind: 'live'})
+        await seedFeedSource('feed-a', {feed_url: 'https://a/archive', actively_updating: true, kind: 'wayback'})
+        await seedFeedSource('feed-a', {feed_url: 'https://a/stale', actively_updating: false, kind: 'live'})
+        await seedFeedSource('feed-b', {feed_url: 'https://b/live', actively_updating: true, kind: 'live'})
 
         const sources = await getUpdatableFeedSources(db, 'feed-a')
         expect(sources[0]).toBeInstanceOf(ServerFeedSource)
@@ -881,7 +881,7 @@ describe('createFeedSource', () => {
             feed_url: 'https://example.com/rss?x=1',
             referenced_feed: 'channel-guid',
             actively_updating: true,
-            archive: false,
+            kind: 'live',
             primary_source: false,
         })
         expect(source.last_updated).toEqual(new Date('2024-02-03T04:05:06.000Z'))
@@ -894,7 +894,7 @@ describe('createFeedFile', () => {
         const feed = createFeed(channel, fetchResult, 'https://example.com')
         const source = createFeedSource(feed, channel, fetchResult)
 
-        const file = await createFeedFile(source, fetchResult)
+        const file = await createFeedFile(source, fetchResult, [{...channelItem, date: '2024-05-01T00:00:00.000Z'}])
 
         expect(file).toBeInstanceOf(ServerFeedFile)
         const urlHash = await sha256Encode('https://example.com/rss?x=1')
@@ -905,6 +905,8 @@ describe('createFeedFile', () => {
             sha256_hash: 'content-hash',
         })
         expect(file.fetched_at).toEqual(new Date('2024-05-06T07:08:09.000Z'))
+        expect(file.covers_from).toEqual(new Date('2024-05-01T00:00:00.000Z'))
+        expect(file.covers_to).toEqual(new Date('2024-05-06T07:08:09.000Z'))
         expect(await file.text()).toBe('<rss/>')
     })
 })

@@ -28,6 +28,11 @@ export async function fetchArchiveList(url: string) {
     }
 }
 
+/** The page listing a URL's snapshots, which stands for them all as one feed source. */
+export function waybackSourceUrl(feedUrl: string) {
+    return `https://web.archive.org/web/*/${feedUrl}`
+}
+
 export function waybackSnapshotUrl(timestamp: number, original: string) {
     return `https://web.archive.org/web/${timestamp}id_/${original}`
 }

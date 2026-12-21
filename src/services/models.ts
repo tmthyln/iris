@@ -109,30 +109,55 @@ abstract class ServerEntity {
 }
 
 export interface RawFeedFile {
+    id?: number
     feed_url: string
+    /** What was requested; null (or absent) when it was `feed_url` itself. */
+    request_url?: string | null
     fetched_at: string | Date
     referenced_feed: string
     cached_file: string
     sha256_hash: string
+    covers_from?: string | Date | null
+    covers_to?: string | Date | null
 }
 
+/**
+ * One document read from a feed source: the live feed as of `fetched_at`, or a
+ * page or archive snapshot of it (`request_url`).
+ */
 export class ServerFeedFile extends ServerEntity {
+    /** Null until it is stored. */
+    readonly id: number | null;
+    /** The source it was read from. */
     readonly feed_url: string;
+    /** What was requested: a page or a snapshot, or the source's own URL. */
+    readonly request_url: string;
     readonly fetched_at: Date;
     readonly referenced_feed: string;
     readonly cached_file: string;
     readonly sha256_hash: string;
+    /**
+     * Every post the feed published between these is in the file (see
+     * coverage.ts). `covers_from` is null while unmeasured, and equal to
+     * `covers_to` when the file proves nothing.
+     */
+    covers_from: Date | null;
+    readonly covers_to: Date | null;
 
     #rawText: string | null;
 
     constructor(data: RawFeedFile, rawText: string | null = null) {
         super('feed_file');
 
+        this.id = data.id ?? null;
         this.feed_url = data.feed_url;
+        this.request_url = data.request_url ?? data.feed_url;
         this.fetched_at = asDate(data.fetched_at);
         this.referenced_feed = data.referenced_feed;
         this.cached_file = data.cached_file;
         this.sha256_hash = data.sha256_hash;
+        this.covers_from = data.covers_from ? asDate(data.covers_from) : null;
+        this.covers_to = data.covers_to ? asDate(data.covers_to) : null;
 
         this.#rawText = rawText;
     }
@@ -144,10 +169,13 @@ export class ServerFeedFile extends ServerEntity {
 
         return await super.persistRow(db, {
             feed_url: this.feed_url,
+            request_url: this.request_url === this.feed_url ? null : this.request_url,
             fetched_at: this.fetched_at.toISOString(),
             referenced_feed: this.referenced_feed,
             cached_file: this.cached_file,
             sha256_hash: this.sha256_hash,
+            covers_from: this.covers_from?.toISOString() ?? null,
+            covers_to: this.covers_to?.toISOString() ?? null,
         });
     }
 
@@ -166,15 +194,6 @@ export class ServerFeedFile extends ServerEntity {
         return null
     }
 
-    static async get(db: D1Database, feedUrl: string, fetchedAt: Date) {
-        const rawFeedFile = await db
-            .prepare('SELECT * FROM feed_file WHERE feed_url = ? AND datetime(fetched_at) = datetime(?)')
-            .bind(feedUrl, fetchedAt.toISOString())
-            .first<RawFeedFile>()
-
-        return rawFeedFile !== null ? new ServerFeedFile(rawFeedFile, null) : null
-    }
-
     static async getByContentHash(db: D1Database, contentHash: string) {
         const rawFeedFile = await db
             .prepare('SELECT * FROM feed_file WHERE sha256_hash = ?')
@@ -185,13 +204,20 @@ export class ServerFeedFile extends ServerEntity {
     }
 }
 
+/**
+ * How a source is read: `live` is the publisher's current feed, `pages` older
+ * pages of it, `wayback` the Wayback Machine's snapshots of it.
+ */
+export type FeedSourceKind = 'live' | 'pages' | 'wayback'
+
 export interface RawFeedSource {
+    /** Where the feed is read. For `wayback`, the listing of its snapshots (`waybackSourceUrl`). */
     feed_url: string
     referenced_feed: string
     actively_updating: number | boolean
     last_updated: string | Date
     last_fetched: string | Date
-    archive: number | boolean
+    kind: FeedSourceKind
     primary_source: number | boolean
 }
 
@@ -201,7 +227,7 @@ export class ServerFeedSource extends ServerEntity {
     actively_updating: boolean;
     last_updated: Date;
     last_fetched: Date;
-    archive: boolean;
+    kind: FeedSourceKind;
     primary_source: boolean;
 
     constructor(data: RawFeedSource) {
@@ -215,7 +241,7 @@ export class ServerFeedSource extends ServerEntity {
         this.actively_updating = asBoolean(data.actively_updating ?? 1)
         this.last_updated = asDate(data.last_updated)
         this.last_fetched = asDate(data.last_fetched)
-        this.archive = asBoolean(data.archive ?? 0)
+        this.kind = data.kind ?? 'live'
         this.primary_source = asBoolean(data.primary_source)
     }
 
@@ -226,7 +252,7 @@ export class ServerFeedSource extends ServerEntity {
             actively_updating: this.actively_updating,
             last_updated: this.last_updated.toISOString(),
             last_fetched: this.last_fetched.toISOString(),
-            archive: this.archive,
+            kind: this.kind,
             primary_source: this.primary_source,
         })
     }
@@ -350,7 +376,7 @@ export class ServerFeed extends ServerEntity {
     static async get(db: D1Database, guid: string) {
         const rawFeed = await db.prepare(`
             SELECT feed.*,
-                   EXISTS(SELECT 1 FROM feed_source WHERE referenced_feed = feed.guid AND archive = TRUE) AS has_archives
+                   EXISTS(SELECT 1 FROM feed_source WHERE referenced_feed = feed.guid AND kind <> 'live') AS has_archives
             FROM feed WHERE guid = ?`)
             .bind(guid)
             .first<RawFeed>()

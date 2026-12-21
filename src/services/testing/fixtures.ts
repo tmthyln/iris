@@ -126,7 +126,7 @@ export function rawFeedSource(referencedFeed: string, overrides: Partial<RawFeed
         actively_updating: true,
         last_updated: dateAt(n),
         last_fetched: dateAt(n),
-        archive: false,
+        kind: 'live',
         primary_source: false,
         ...overrides,
     }

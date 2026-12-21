@@ -23,6 +23,7 @@ import {
     createFeedSource,
     createTranscriptRequest,
     getActiveTranscriptRequest,
+    getFeedCoverage,
     getFeeds,
     getBookmarkedFeedItems,
     getChangedFeedItems,
@@ -55,7 +56,7 @@ import {
     updateFeedItem,
     updateFeedUpdateFrequency,
 } from './crud'
-import type { RefreshFeedTask, PlanFeedArchivesTask, EmbedFeedItemTask } from "./types";
+import type { RefreshFeedTask, PlanFeedArchivesTask, EmbedFeedItemTask, MeasureFeedCoverageTask } from "./types";
 import {fetchRssFile, parseRssText, FETCH_USER_AGENT} from "./utils/files";
 import {fanOutPushWithContext, loadPushFanOutContext} from "./utils/push";
 import {getQueue} from "./queue";
@@ -237,15 +238,16 @@ const feedRoutes = new Hono<Bindings>()
         const feedSource = createFeedSource(feed, channel, fetchResult)
         await feedSource.persistTo(db)
 
-        // create and cache feed file
-        const feedFile = await createFeedFile(feedSource, fetchResult)
-        await feedFile.persistTo(db, cache_bucket)
-
         // non-duplicate feed items
-        await Promise.allSettled(items.map(async item => {
+        const stored = await Promise.allSettled(items.map(async item => {
             const entity = await createFeedItem(feed, item)
             return entity.persistTo(db)
         }))
+
+        // create and cache feed file, unmeasured if it holds posts that aren't stored
+        const feedFile = await createFeedFile(feedSource, fetchResult, items)
+        if (stored.some(({status}) => status === 'rejected')) feedFile.covers_from = null
+        await feedFile.persistTo(db, cache_bucket)
         await updateFeedUpdateFrequency(db, feed.guid)
 
         await queue.send(traced({
@@ -261,6 +263,13 @@ const feedRoutes = new Hono<Bindings>()
         const feed = await ServerFeed.get(c.env.DB, feedGuid)
 
         return feed ? c.json(toClientFeed(feed), 200) : apiError(c, 404, `No feed found with guid: ${feedGuid}`)
+    })
+    .get('/feed/:guid/coverage', async (c) => {
+        const feedGuid = c.req.param('guid')
+        const feed = await ServerFeed.get(c.env.DB, feedGuid)
+        if (!feed) return apiError(c, 404, `No feed found with guid: ${feedGuid}`)
+
+        return c.json(await getFeedCoverage(c.env.DB, feedGuid), 200)
     })
     .patch('/feed/:guid', jsonBody(FeedPatchSchema, {entity: 'feed'}), async (c) => {
         await updateFeed(c.env.DB, c.req.param('guid'), c.req.valid('json'))
@@ -643,6 +652,13 @@ const commandRoutes = new Hono<Bindings>()
             type: 'refresh-feed',
             feedGuid: feed.guid,
         })))
+
+        return c.json({queuedCount: feeds.length}, 202)
+    })
+    .post('/command/measure-coverage', async (c) => {
+        // Files stored before coverage was recorded (migration 0023).
+        const feeds = await getFeeds(c.env.DB)
+        await dispatchTasks(c.env, feeds.map((feed): MeasureFeedCoverageTask => ({type: 'measure-feed-coverage', feedGuid: feed.guid})))
 
         return c.json({queuedCount: feeds.length}, 202)
     })

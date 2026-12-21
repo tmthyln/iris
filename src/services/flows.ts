@@ -3,6 +3,7 @@ import {
     createFeedFile,
     createFeedItem,
     createNotification,
+    extendFileCoverage,
     getFeedFilesForFeed,
     getFeedItemDateRange,
     getFeedItemFingerprintsByGuids,
@@ -15,13 +16,14 @@ import {
     unhashedColumns,
 } from "./crud";
 import {computeFeedItemContentHash, fetchRssFile, parseRssText, sha256Encode, type ChannelData, type ChannelItemData} from "./utils/files";
-import {fetchArchiveList, waybackSnapshotUrl} from "./utils/wayback";
+import {fetchArchiveList, waybackSnapshotUrl, waybackSourceUrl} from "./utils/wayback";
 import {fanOutPushWithContext, loadPushFanOutContext, type PushFanOutContext, type PushNotificationPayload} from "./utils/push";
 import type {FetchArchiveSnapshotTask} from "./types";
 import {log, traced} from "./utils/log";
 import {clearSummaries, planSummaries} from "./summary";
 import {dispatchTasks} from "./tasks";
 import {planEmbeddings} from "./embeddings";
+import {coversFrom} from "./utils/covers-from";
 
 export type FeedItemClassification = 'new' | 'updated' | 'skip'
 
@@ -97,15 +99,17 @@ export async function refreshFeed(feedGuid: string, env: Env, ctx?: ExecutionCon
         const existingFeedFile = await ServerFeedFile.getByContentHash(db, fetchResult.metadata.sha256Hash)
         if (existingFeedFile) {
             // exact file has been retrieved before, this source has no updates
+            if (existingFeedFile.referenced_feed === feedGuid) {
+                await extendFileCoverage(db, existingFeedFile, new Date(fetchResult.metadata.timestamp))
+            }
             await feedSource.persistTo(db)
             continue
         }
 
+        const {channel, items} = parseRssText(fetchResult.content)
         // Recorded once its items are handled (below), not here: a recorded
         // file is never read again, so a failure in between would lose them.
-        const feedFile = await createFeedFile(feedSource, fetchResult)
-
-        const {channel, items} = parseRssText(fetchResult.content)
+        const feedFile = await createFeedFile(feedSource, fetchResult, items)
         if (isMetadataSource) metadataChannel = channel
 
         const fingerprints = await getFeedItemFingerprintsByGuids(
@@ -141,13 +145,14 @@ export async function refreshFeed(feedGuid: string, env: Env, ctx?: ExecutionCon
         // Persist the items that are new or differ from the stored copy. Most
         // files repeat items unchanged, and writing those (with their search
         // rows) was nearly all of the refresh's database work.
-        await persistItems(classified, async ({item, content_hash}) => {
+        const failed = await persistItems(classified, async ({item, content_hash}) => {
             const entity = await createFeedItem(feed, item, content_hash)
             if (storedUnchanged(entity, fingerprints.get(item.guid))) return
             await entity.persistTo(db)
         }, ({item}) => ({feedGuid, feedUrl: feedSource.feed_url, cachedFile: feedFile.cached_file, ...itemFields(item)}))
 
-        // cache the feed file
+        // cache the feed file, unmeasured if it holds posts that aren't stored
+        if (failed > 0) feedFile.covers_from = null
         await feedFile.persistTo(db, cache_bucket)
 
         await summarizeIngested(env, items, fingerprints)
@@ -271,10 +276,10 @@ export async function planFeedArchives(feedGuid: string, env: Env) {
     const feedSources = await feed.feedSources(db)
 
     // if any archive sources exist, archives have already been planned
-    if (feedSources.some(s => s.archive)) return
+    if (feedSources.some(s => s.kind !== 'live')) return
 
-    const nonArchiveSources = feedSources.filter(s => !s.archive)
-    if (nonArchiveSources.length === 0) return
+    const liveSources = feedSources.filter(s => s.kind === 'live')
+    if (liveSources.length === 0) return
 
     // compute average fetch interval from feed files
     const feedFiles = await getFeedFilesForFeed(db, feedGuid)
@@ -298,7 +303,7 @@ export async function planFeedArchives(feedGuid: string, env: Env) {
     intervalMs = Math.max(ONE_DAY_MS, Math.min(THIRTY_DAYS_MS, intervalMs))
 
     let delaySeconds = 0
-    for (const feedSource of nonArchiveSources) {
+    for (const feedSource of liveSources) {
         const snapshots = await fetchArchiveList(feedSource.feed_url)
         if (snapshots.length === 0) continue
 
@@ -420,60 +425,75 @@ export async function fetchArchiveSnapshot(task: FetchArchiveSnapshotTask, env: 
         return
     }
 
+    const capturedAt = new Date(waybackTimestampToMs(task.timestamp))
+
     // check for duplicate content
     const contentHash = await sha256Encode(content)
     const existingFile = await ServerFeedFile.getByContentHash(db, contentHash)
-    if (existingFile) return
-
-    // create archive feed source if it doesn't exist
-    const existingSource = await ServerFeedSource.get(db, task.snapshotUrl)
-    if (!existingSource) {
-        const archiveSource = new ServerFeedSource({
-            feed_url: task.snapshotUrl,
-            referenced_feed: task.feedGuid,
-            actively_updating: false,
-            last_updated: new Date().toISOString(),
-            last_fetched: new Date().toISOString(),
-            archive: true,
-            primary_source: false,
-        })
-        await archiveSource.persistTo(db)
+    if (existingFile) {
+        if (existingFile.referenced_feed === task.feedGuid) await extendFileCoverage(db, existingFile, capturedAt)
+        return
     }
+
+    // The feed's snapshots are files of one source, created with the first.
+    const now = new Date()
+    const sourceUrl = waybackSourceUrl(task.feedSourceUrl)
+    const source = await ServerFeedSource.get(db, sourceUrl) ?? new ServerFeedSource({
+        feed_url: sourceUrl,
+        referenced_feed: task.feedGuid,
+        actively_updating: false,
+        last_updated: now,
+        last_fetched: now,
+        kind: 'wayback',
+        primary_source: false,
+    })
+    source.last_fetched = now
+    await source.persistTo(db)
 
     // The feed file, recorded once every item is stored: a recorded file is
     // skipped from then on, by a redelivered task too.
     const filename = `cached-file-${await sha256Encode(task.snapshotUrl)}-${task.timestamp}.rss`
     const feedFile = new ServerFeedFile({
-        feed_url: task.snapshotUrl,
-        fetched_at: new Date().toISOString(),
+        feed_url: sourceUrl,
+        request_url: task.snapshotUrl,
+        fetched_at: now,
         referenced_feed: task.feedGuid,
         cached_file: filename,
         sha256_hash: contentHash,
+        covers_from: coversFrom(parsed.items, capturedAt),
+        covers_to: capturedAt,
     }, content)
 
-    // Items already stored are left as they are (ON CONFLICT DO NOTHING), so
-    // only the ones this snapshot adds can need a summary.
-    const known = await getFeedItemFingerprintsByGuids(db, task.feedGuid, parsed.items.map(i => i.guid))
+    await storeMissingItems(env, feed, parsed.items, {feedUrl: task.snapshotUrl, cachedFile: filename})
+    await feedFile.persistTo(db, cache_bucket)
+}
 
-    // Persist only the items not stored yet: stored ones stay as they are
-    // (and so does their search row, which an old snapshot's copy would
-    // otherwise overwrite). ON CONFLICT still covers a concurrent insert.
-    const added = parsed.items.filter(item => !known.has(item.guid))
+/**
+ * Store the items of an old copy of a feed that aren't stored yet. Stored ones
+ * stay as they are (and so does their search row, which an old copy's would
+ * otherwise overwrite). ON CONFLICT still covers a concurrent insert. Throws
+ * when a write failed: no refresh sees these items again to heal it.
+ */
+export async function storeMissingItems(
+    env: Env, feed: ServerFeed, items: readonly ChannelItemData[], origin: {feedUrl: string, cachedFile: string},
+) {
+    const db = env.DB
+    const known = await getFeedItemFingerprintsByGuids(db, feed.guid, items.map(i => i.guid))
+    const added = items.filter(item => !known.has(item.guid))
+    if (added.length === 0) return
+
     const failed = await persistItems(added, async item => {
         const entity = await createFeedItem(feed, item)
         await entity.defer().persistTo(db)
-    }, item => ({feedGuid: task.feedGuid, feedUrl: task.snapshotUrl, cachedFile: filename, ...itemFields(item)}))
-    // No refresh sees an old snapshot's items again, so a lost write stays lost.
+    }, item => ({feedGuid: feed.guid, ...origin, ...itemFields(item)}))
     if (failed > 0) throw new Error(`Failed to store ${failed} of ${added.length} archived items`)
-
-    await feedFile.persistTo(db, cache_bucket)
 
     await summarizeIngested(env, added, known)
     await embedIngested(env, added, known)
 
     // Older items can still be among the newest 21 the frequency is taken
     // from: a live feed often lists only its latest few.
-    if (added.length > 0) await updateFeedUpdateFrequency(db, task.feedGuid)
+    await updateFeedUpdateFrequency(db, feed.guid)
 }
 
 /**
