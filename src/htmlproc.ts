@@ -19,6 +19,12 @@ const SANITIZE_CONFIG = {
 /** Set for the length of one `sanitizeHTML` call (DOMPurify's hooks are global; sanitizing is synchronous). */
 let internalLink: ((href: string) => string | undefined) | undefined
 
+// Browsers ignore what is inside an iframe, but DOMPurify drops the whole iframe when that looks like
+// markup, as the fallback link in Medium's video embeds does.
+DOMPurify.addHook('beforeSanitizeElements', node => {
+    if (node.nodeName === 'IFRAME') node.textContent = ''
+})
+
 DOMPurify.addHook('afterSanitizeAttributes', node => {
     if (node.tagName === 'A') {
         // Only this hook marks a link internal: a feed's own marker would make the router follow it.

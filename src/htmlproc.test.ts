@@ -124,6 +124,15 @@ describe('sanitizeHTML', () => {
     })
 
     describe('embeds', () => {
+        it('keeps an iframe with fallback markup inside, without the markup', () => {
+            const body = parse('<p>a</p><iframe src="https://cdn.embedly.com/x"><a href="https://medium.com/m">link</a><script>alert(1)</script></iframe><p>b</p>')
+            const iframe = body.querySelector('iframe')
+            expect(iframe?.getAttribute('src')).toBe('https://cdn.embedly.com/x')
+            expect(iframe?.hasAttribute('sandbox')).toBe(true)
+            expect(iframe?.innerHTML).toBe('')
+            expect(body.textContent).toBe('ab')
+        })
+
         it.each([
             ['https://www.youtube.com/embed/x', 'strict-origin-when-cross-origin'],
             ['https://www.youtube-nocookie.com/embed/x', 'strict-origin-when-cross-origin'],
