@@ -213,6 +213,8 @@ async function handleSubmit() {
 }
 
 async function executeCommand(command: string) {
+    // Enter again while it runs would run it twice.
+    if (commandStatus.value === 'running') return
     const [cmd, ...args] = command.toLowerCase().split(/\s+/)
 
     if (cmd === 'refresh' && args[0] === 'all') {
@@ -392,6 +394,9 @@ function makeSnippet(result: FeedItemPreview, query: string): string {
                 <span class="material-symbols-outlined">close</span>
               </span>
             </div>
+            <p v-if="commandStatus === 'running'" class="help">
+              Running...
+            </p>
             <p v-if="!isCommand && mode === 'search'" class="help">
               <template v-if="searchInput.trim().length === 0">
                 Type "/" to enter a command

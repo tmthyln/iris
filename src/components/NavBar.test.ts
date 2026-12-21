@@ -1,7 +1,7 @@
 import {type VueWrapper} from '@vue/test-utils'
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
 import client from '../client.ts'
-import {err, flushPromises, makeItem, ok, stubClient, mountApp} from '../testing/helpers.ts'
+import {err, flushPromises, makeItem, ok, stubClient, stubClientPending, mountApp} from '../testing/helpers.ts'
 import {useQueueStore} from '../stores/queue.ts'
 import type {FindResult} from '../types.ts'
 import NavBar from './NavBar.vue'
@@ -143,6 +143,17 @@ describe('commands', () => {
 
         expect(vi.mocked(client.refreshAllFeeds)).toHaveBeenCalledOnce()
         expect(wrapper.find('.modal').classes()).not.toContain('is-active')
+    })
+
+    it('runs a command once however often Enter is pressed', async () => {
+        const {spy} = stubClientPending('embedMissing')
+        const {wrapper} = await mountApp(NavBar)
+        const input = await openSearch(wrapper)
+        await input.setValue('/embed missing')
+        await input.trigger('keyup.enter')
+        await input.trigger('keyup.enter')
+        expect(spy).toHaveBeenCalledOnce()
+        expect(wrapper.find('.help').text()).toBe('Running...')
     })
 })
 

@@ -69,6 +69,8 @@ const EMBED_BATCH = 16
 const FIND_TOP_K = 100
 /** Vectorize deletes at most this many vectors in one call. */
 const DELETE_BATCH = 100
+/** Times a write the index turned away is tried again: about 40 seconds in all. */
+const WRITE_RETRIES = 8
 /** Snippet length in Find results. */
 const SNIPPET_CHARS = 320
 
@@ -346,6 +348,25 @@ export function planEmbeddings(
 }
 
 /**
+ * Write to the index, waiting while it says "Too Many Requests" (40041): it
+ * takes about one write a second, which a backfill exceeds at once. Waiting
+ * here slows the queue's consumers to that pace; failing the task instead
+ * would use up its few retries and embed everything again each time.
+ */
+async function whenAccepted<T>(write: () => Promise<T>): Promise<T> {
+    for (let attempt = 0; ; attempt++) {
+        try {
+            return await write()
+        } catch (error) {
+            if (attempt >= WRITE_RETRIES || !(error instanceof Error) || !/\b40041\b|Too Many Requests/.test(error.message)) throw error
+            // Spread out, so tasks turned away together don't come back together.
+            const delay = Math.min(500 * 2 ** attempt, 8000) * (0.5 + Math.random())
+            await new Promise(resolve => setTimeout(resolve, delay))
+        }
+    }
+}
+
+/**
  * Embed one item's chunks into the index, replacing its old ones (the
  * `embed-feed-item` task). A no-op when the item is gone or its chunks are
  * what was embedded last. Safe to retry: the item's existing rows (old, or
@@ -375,20 +396,23 @@ export async function embedFeedItem(guid: string, env: Env) {
         return
     }
 
-    const oldIds = await getEmbeddingChunkIds(db, guid)
     const rows: EmbeddingChunkInput[] = chunks.map((c, index) => ({...c, chunk_index: index}))
     const newIds = await insertEmbeddingChunks(db, guid, rows)
+    // Read after inserting, and only the rows before ours: of two tasks for one item running at once,
+    // the later one clears the earlier one's chunks and never the other way round.
+    const oldIds = (await getEmbeddingChunkIds(db, guid)).filter(id => newIds.length === 0 || id < newIds[0])
     if (newIds.length > 0) {
-        await env.EMBEDDINGS.upsert(newIds.map((id, i) => ({
+        const batch = newIds.map((id, i) => ({
             id: String(id),
             values: vectors[i],
             namespace: chunks[i].source,
             metadata: {feed: item.source_feed},
-        })))
+        }))
+        await whenAccepted(() => env.EMBEDDINGS.upsert(batch))
     }
     for (let i = 0; i < oldIds.length; i += DELETE_BATCH) {
         const ids = oldIds.slice(i, i + DELETE_BATCH)
-        await env.EMBEDDINGS.deleteByIds(ids.map(String))
+        await whenAccepted(() => env.EMBEDDINGS.deleteByIds(ids.map(String)))
         await deleteEmbeddingChunks(db, ids)
     }
     // Without a hash the item counts as not embedded, so the next refresh that

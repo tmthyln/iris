@@ -125,6 +125,27 @@ describe('embedFeedItem', () => {
         expect([...vectorize.vectors.keys()]).toEqual([String(rows[0].id)])
     })
 
+    test('waits when the index takes no more writes for now', async () => {
+        await seedFeedItem('feed-a', {guid: 'ep', description: 'Bees.'})
+        vi.spyOn(Math, 'random').mockReturnValue(0)
+        const {ai, env: e, vectorize} = setup()
+        const busy = new Error('VECTOR_UPSERT_ERROR (code = 40041): Too Many Requests')
+        vectorize.upsert.mockRejectedValueOnce(busy).mockRejectedValueOnce(busy)
+
+        await embedFeedItem('ep', e)
+
+        expect(vectorize.upsert).toHaveBeenCalledTimes(3)
+        expect(ai.run).toHaveBeenCalledTimes(1)
+        expect(await storedHash('ep')).not.toBeNull()
+    })
+
+    test('two tasks for one item at once leave one set of chunks', async () => {
+        await seedFeedItem('feed-a', {guid: 'ep', description: 'Bees.', encoded_content: ''})
+        const {env: e} = setup()
+        await Promise.all([embedFeedItem('ep', e), embedFeedItem('ep', e)])
+        expect(await chunks('ep')).toHaveLength(1)
+    })
+
     test('replaces more old chunks than one delete takes', async () => {
         await seedFeedItem('feed-a', {guid: 'ep', description: 'Bees.', encoded_content: ''})
         await completeTranscript('ep', Array.from({length: 120}, (_, i) => ({start: i, end: i + 1, text: 'Hives for winter. '.repeat(110)})))
