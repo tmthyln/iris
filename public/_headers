@@ -1,9 +1,11 @@
 # Second layer behind sanitizeHTML (src/htmlproc.ts): if feed HTML ever gets through with a script
 # in it, it can't run. Remote images, media and embedded players stay allowed, because that's what
-# feeds contain. Static assets only: the Worker sets its own headers on /api responses.
+# feeds contain. Other sites (image hosts, links) aren't told where a request came from; sanitizeHTML
+# makes an exception for YouTube. Static assets only: the Worker sets its own headers on /api responses.
 /*
   Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src http: https: data: blob:; media-src http: https: data: blob:; frame-src https:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'
   X-Content-Type-Options: nosniff
+  Referrer-Policy: same-origin
 
 # Vite's build output: every file name carries a content hash, so a deploy never changes a file in
 # place and browsers can keep them without revalidating. The unhashed root files (icons, manifest,

@@ -6,6 +6,8 @@ import {isTrackingPixel} from "./lib/trackers.ts";
 // sandbox they can't navigate the app, and across origins they can't reach it.
 const EMBED_SANDBOX = 'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-presentation'
 
+const YOUTUBE_HOST = /(^|\.)youtube(-nocookie)?\.com$/
+
 const SANITIZE_CONFIG = {
     ADD_TAGS: ['iframe'],
     ADD_ATTR: ['allowfullscreen', 'frameborder'],
@@ -30,9 +32,13 @@ DOMPurify.addHook('afterSanitizeAttributes', node => {
         }
         return
     }
-    if (node.tagName === 'IMG' && loadsTrackingPixel(node)) {
-        node.remove()
-        return
+    if (node.tagName === 'IMG') {
+        if (loadsTrackingPixel(node)) {
+            node.remove()
+            return
+        }
+        // Whoever hosts a picture sees it load, so none loads before it is about to be seen.
+        node.setAttribute('loading', 'lazy')
     }
     stripTrackerBackgrounds(node)
     if (node.tagName !== 'IFRAME') return
@@ -44,6 +50,8 @@ DOMPurify.addHook('afterSanitizeAttributes', node => {
     }
     node.setAttribute('src', src.href)
     node.setAttribute('sandbox', EMBED_SANDBOX)
+    // The app sends other sites no referrer (public/_headers), but YouTube's player refuses to play without one.
+    if (YOUTUBE_HOST.test(src.hostname)) node.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin')
     node.setAttribute('loading', 'lazy')
 })
 
@@ -139,23 +147,4 @@ export function useUnescapedHTML(raw: MaybeRefOrGetter<string>) {
 
 export function unescapeHTML(raw: string) {
     return new DOMParser().parseFromString(raw, 'text/html').documentElement.textContent
-}
-
-export function prefetchImagesFromHtml(...htmlSources: (string | null | undefined)[]) {
-    if (typeof window === 'undefined') return
-    const parser = new DOMParser()
-    const seen = new Set<string>()
-    for (const html of htmlSources) {
-        if (!html) continue
-        // Sanitized, so only what the item page would show is fetched: no tracking pixels.
-        const doc = parser.parseFromString(sanitizeHTML(html), 'text/html')
-        for (const img of doc.querySelectorAll('img[src]')) {
-            const src = img.getAttribute('src')
-            if (!src || seen.has(src)) continue
-            seen.add(src)
-            // Setting .src on a detached Image triggers a fetch into the browser's HTTP cache
-            // without the element ever being inserted into the document.
-            new Image().src = src
-        }
-    }
 }

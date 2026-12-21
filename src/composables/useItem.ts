@@ -10,7 +10,6 @@
 import {useQuery, useQueryCache} from '@pinia/colada'
 import {computed, toRaw, watch} from 'vue'
 import client from '../client.ts'
-import {prefetchImagesFromHtml} from '../htmlproc.ts'
 import {linkKey} from '../lib/links.ts'
 import {adopt} from '../stores/feeditems.ts'
 import {useItemStore} from '../stores/items.ts'
@@ -70,16 +69,12 @@ export function linksQuery(guid: string) {
     }
 }
 
-/** Fetch an item and its neighbours ahead of a visit, and warm the HTTP cache with its images. */
+/** Fetch an item and its neighbours ahead of a visit; not its images, which would tell the publisher of a post never opened. */
 export async function prefetchItem(guid: string) {
     const queryCache = useQueryCache()
-    const itemStore = useItemStore()
     // Settled, not all: a failed links or neighbours fetch doesn't cut the item's short.
     await Promise.allSettled([
-        queryCache.refresh(queryCache.ensure(itemQuery(guid))).then(async () => {
-            const full = await itemStore.getFull(guid)
-            if (full) prefetchImagesFromHtml(full.encoded_content, full.description)
-        }),
+        queryCache.refresh(queryCache.ensure(itemQuery(guid))),
         queryCache.refresh(queryCache.ensure(adjacentQuery(guid))),
         queryCache.refresh(queryCache.ensure(linksQuery(guid))),
     ])

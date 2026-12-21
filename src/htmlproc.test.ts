@@ -1,6 +1,6 @@
-import {afterEach, describe, expect, it, vi} from 'vitest'
+import {describe, expect, it, vi} from 'vitest'
 import {nextTick, ref} from 'vue'
-import {followInternalLink, prefetchImagesFromHtml, safeLinkUrl, sanitizeHTML, useUnescapedHTML} from './htmlproc.ts'
+import {followInternalLink, safeLinkUrl, sanitizeHTML, useUnescapedHTML} from './htmlproc.ts'
 
 describe('useUnescapedHTML', () => {
     it('decodes HTML entities to plain text', () => {
@@ -69,6 +69,11 @@ describe('sanitizeHTML', () => {
         expect(parse('<video autoplay controls></video>').querySelector('video')?.hasAttribute('autoplay')).toBe(false)
     })
 
+    it('loads pictures lazily, whatever the feed says', () => {
+        const images = parse('<img src="https://a.example/1.png"><img src="https://a.example/2.png" loading="eager">').querySelectorAll('img')
+        expect([...images].map(img => img.getAttribute('loading'))).toEqual(['lazy', 'lazy'])
+    })
+
     describe('tracking pixels', () => {
         const pixel = 'https://medium.com/_/stat?event=post.clientViewed'
 
@@ -119,6 +124,14 @@ describe('sanitizeHTML', () => {
     })
 
     describe('embeds', () => {
+        it.each([
+            ['https://www.youtube.com/embed/x', 'strict-origin-when-cross-origin'],
+            ['https://www.youtube-nocookie.com/embed/x', 'strict-origin-when-cross-origin'],
+            ['https://notyoutube.com/embed/x', null],
+        ])('sends a referrer only to YouTube, which needs it: %s', (src, policy) => {
+            expect(parse(`<iframe src="${src}" referrerpolicy="unsafe-url"></iframe>`).querySelector('iframe')?.getAttribute('referrerpolicy')).toBe(policy)
+        })
+
         it('keeps a cross-origin https iframe, sandboxed', () => {
             const iframe = parse('<iframe src="https://www.youtube.com/embed/x" width="560" allowfullscreen></iframe>').querySelector('iframe')!
 
@@ -205,43 +218,5 @@ describe('safeLinkUrl', () => {
         'data:text/html,x', 'vbscript:x', 'not a url', '/relative', '', null, undefined,
     ])('rejects %j', url => {
         expect(safeLinkUrl(url)).toBeUndefined()
-    })
-})
-
-describe('prefetchImagesFromHtml', () => {
-    afterEach(() => vi.unstubAllGlobals())
-
-    it('creates one detached Image per unique src across all sources', () => {
-        const fetched: string[] = []
-        vi.stubGlobal('Image', class {
-            set src(value: string) { fetched.push(value) }
-        })
-        prefetchImagesFromHtml(
-            '<p><img src="https://a/1.png"><img src="https://a/2.png"></p>',
-            null,
-            '<img src="https://a/1.png">',   // duplicate, skipped
-            undefined,
-            '<p>no images here</p>',
-        )
-        expect(fetched.sort()).toEqual(['https://a/1.png', 'https://a/2.png'])
-    })
-
-    it('ignores img tags without a src', () => {
-        const fetched: string[] = []
-        vi.stubGlobal('Image', class {
-            set src(value: string) { fetched.push(value) }
-        })
-        prefetchImagesFromHtml('<img><img src="">')
-        expect(fetched).toEqual([])
-    })
-
-    it('skips tracking pixels', () => {
-        const fetched: string[] = []
-        vi.stubGlobal('Image', class {
-            set src(value: string) { fetched.push(value) }
-        })
-        prefetchImagesFromHtml(
-            '<img src="https://a/1.png"><img src="https://medium.com/_/stat?event=x"><img src="https://a/open.gif" width="1" height="1">')
-        expect(fetched).toEqual(['https://a/1.png'])
     })
 })
