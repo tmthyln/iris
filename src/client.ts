@@ -251,6 +251,10 @@ const client = {
     searchFeedItems(query: string, {limit, offset = 0}: PageOptions = {}) {
         return request(o => rpc.api.search.$get({query: {q: query, limit, offset}}, o))
     },
+    /** Find: items by meaning (semantic search), best first, with the passage that matched. */
+    findFeedItems(query: string, {limit}: {limit?: number} = {}) {
+        return request(o => rpc.api.find.$get({query: {q: query, limit}}, o))
+    },
     async getStreams() {
         return unwrapItems(await request(o => rpc.api.stream.$get(undefined, o)))
     },
@@ -283,6 +287,10 @@ const client = {
     },
     planFeedArchives(feedGuid: string) {
         return request(o => rpc.api.command['plan-feed-archives'][':guid'].$post({param: {guid: param(feedGuid)}}, o), {parse: 'none'})
+    },
+    /** Queue embeddings (for Find) of every item not embedded yet. */
+    embedMissing() {
+        return request(o => rpc.api.command['embed-missing'].$post(undefined, o), {timeoutMs: 120000})
     },
     refreshAllFeeds() {
         // Production enqueues the refreshes and answers at once; a Preview runs

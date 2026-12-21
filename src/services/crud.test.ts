@@ -592,7 +592,7 @@ describe('getFeedItemFingerprintsByGuids', () => {
         const fingerprints = await getFeedItemFingerprintsByGuids(db, 'feed-a', ['known', 'bare', 'elsewhere', 'missing'])
         expect([...fingerprints.keys()].sort()).toEqual(['bare', 'known'])
         expect(fingerprints.get('known')).toEqual({
-            date: new Date(dateAt(3)), content_hash: 'hash-known', summary_source_hash: null,
+            date: new Date(dateAt(3)), content_hash: 'hash-known', summary_source_hash: null, embedding_source_hash: null,
             unhashed: unhashedColumns({date: dateAt(3), season: 2, episode: 5, enclosure_length: null, enclosure_type: null, duration_unit: null, keywords: 'a,b'}),
             indexed: true,
         })

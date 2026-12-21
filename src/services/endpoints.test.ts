@@ -1209,7 +1209,9 @@ describe('command routes', () => {
             title: 'Example', guid: 'feed-a', selfLink: sourceUrl,
             items: [{guid: 'item-1', title: 'One', pubDate: 'Mon, 01 Jan 2024 00:00:00 GMT'}],
         }))})
-        const {env, queue} = testEnv({TASK_RUNNER: 'inline'})
+        // The new item's embedding (Find) runs inline too.
+        const run = (_model: string, {input}: {input: string[]}) => Promise.resolve({data: input.map(() => ({embedding: [1, 0]}))})
+        const {env, queue, vectorize} = testEnv({TASK_RUNNER: 'inline', AI: {run} as unknown as Ai})
 
         const response = await app.request('/api/command/refresh-all-feeds', {method: 'POST'}, env)
         expect(response.status).toBe(202)
@@ -1217,6 +1219,7 @@ describe('command routes', () => {
         expect(queue.messages).toEqual([])
         expect(await countRows('feed_file')).toBe(1)
         expect(await countRows('feed_item')).toBe(1)
+        expect(vectorize.vectors.size).toBe(1)
     })
 })
 

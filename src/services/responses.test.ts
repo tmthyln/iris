@@ -11,12 +11,14 @@ import {
     FeedItemPreviewSchema,
     FeedItemSchema,
     FeedSchema,
+    FindResultSchema,
     NotificationSchema,
     StreamSchema,
     TranscriptFullSchema,
     TranscriptSchema,
 } from '../lib/schemas/responses'
 import {createNotification, createTranscriptRequest, updateTranscriptStatus} from './crud'
+import {embedFeedItem} from './embeddings'
 import {app} from './endpoints'
 import {resetStorage, seedFeed, seedFeedItem, testEnv} from './testing/fixtures'
 
@@ -49,6 +51,15 @@ function conforms(schema: z.ZodType, body: unknown) {
 }
 
 describe('responses match their schemas', () => {
+    test('find', async () => {
+        const run = (_model: string, {input}: {input: string[]}) => Promise.resolve({data: input.map(() => ({embedding: [1, 0, 0]}))})
+        const {env: e} = testEnv({AI: {run} as unknown as Ai})
+        await embedFeedItem('ep-1', e)
+        const response = await app.request('/api/find?q=bees%20and%20keepers', {}, e)
+        expect(response.status).toBe(200)
+        conforms(z.strictObject({results: z.array(FindResultSchema).nonempty()}), await response.json())
+    })
+
     test('feeds', async () => {
         conforms(z.array(FeedSchema).nonempty(), await send('/api/feed'))
         conforms(FeedSchema, await send('/api/feed/pod'))

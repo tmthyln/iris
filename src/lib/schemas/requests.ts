@@ -56,6 +56,16 @@ export const SearchQuerySchema = z.object({
     offset: queryInt(0, Number.MAX_SAFE_INTEGER),
 })
 
+export const MAX_FIND_RESULTS = 50
+/** A Find query is a description in the user's words; longer ones add little. */
+export const MAX_FIND_QUERY = 500
+
+/** Semantic search: one ranked page of items, no paging. */
+export const FindQuerySchema = z.object({
+    q: z.string().transform(raw => raw.trim().slice(0, MAX_FIND_QUERY)).optional(),
+    limit: queryInt(1, MAX_FIND_RESULTS),
+})
+
 /* ── Feeds ── */
 
 const MAX_CATEGORY = 100

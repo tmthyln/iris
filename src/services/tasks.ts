@@ -1,3 +1,4 @@
+import {embedFeedItem} from './embeddings'
 import {fetchArchiveSnapshot, planFeedArchives, refreshFeed} from './flows'
 import {summarizeFeedItem} from './summary'
 import type {FeedProcessingTask} from './types'
@@ -28,6 +29,9 @@ export async function runTask(task: FeedProcessingTask, env: Env, ctx?: Executio
             return
         case 'summarize-feed-item':
             await summarizeFeedItem(task.feedItemGuid, env)
+            return
+        case 'embed-feed-item':
+            await embedFeedItem(task.feedItemGuid, env)
             return
         default:
             // Enqueued by a different deployment; retrying would not help.

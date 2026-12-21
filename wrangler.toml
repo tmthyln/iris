@@ -41,6 +41,15 @@ durable_objects.bindings = [
 migrations = [
     { tag = "v1", new_sqlite_classes = ["ItemQueue"] }
 ]
+# Find (semantic search, src/services/embeddings.ts): one vector per
+# embedding_chunk row, keyed by the row's id. Created once with
+# `wrangler vectorize create iris-embeddings-prod --dimensions=768 --metric=cosine`.
+# Not remote: Vectorize has no local simulation, and `npm run dev` writing
+# local row ids into the production index would corrupt it; locally, Find
+# answers 503 and embedding tasks fail.
+vectorize = [
+    { binding = "EMBEDDINGS", index_name = "iris-embeddings-prod" }
+]
 # Podcast transcription (src/services/transcription.ts). Deliberately absent
 # from [previews]: a Preview binding would run this production Workflow's
 # deployed code against the production bindings.
@@ -93,6 +102,10 @@ r2_buckets = [
 ]
 durable_objects.bindings = [
     { name = "ITEM_QUEUE", class_name = "ItemQueue" }
+]
+
+vectorize = [
+    { binding = "EMBEDDINGS", index_name = "iris-embeddings-staging" }
 ]
 
 [previews.queues]

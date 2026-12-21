@@ -533,7 +533,7 @@ describe('runTranscription', () => {
         expect(names).toEqual([
             'start', 'download audio', 'record plan', 'submit batch',
             'wait 1', 'poll 1', 'wait 2', 'poll 2', 'wait 3', 'poll 3',
-            'persist transcript', 'index transcript', 'clean up',
+            'persist transcript', 'index transcript', 'queue embedding', 'clean up',
         ])
         expect(await transcriptRow(transcript.id)).toMatchObject({
             status: 'complete',
@@ -590,7 +590,7 @@ describe('runTranscription', () => {
         await runTranscription(transcript.id, transcribeEnv(ai), step)
 
         expect(ai.run).toHaveBeenCalledExactlyOnceWith(MODEL, expect.objectContaining({audio: Buffer.from(bytes).toString('base64'), task: 'transcribe', language: 'de', vad_filter: true}))
-        expect(names).toEqual(['start', 'download audio', 'record plan', 'transcribe chunk 1', 'persist transcript', 'index transcript', 'clean up'])
+        expect(names).toEqual(['start', 'download audio', 'record plan', 'transcribe chunk 1', 'persist transcript', 'index transcript', 'queue embedding', 'clean up'])
         expect(await transcriptRow(transcript.id)).toMatchObject({status: 'complete', text: 'short', language: 'de', chunks_done: 1, chunks_total: 1})
     })
 
@@ -712,7 +712,7 @@ describe('runTranscription', () => {
                 'transcribe chunk 1', 'transcribe chunk 2', 'publish 2 chunks',
                 'transcribe chunk 3', 'transcribe chunk 4', 'publish 4 chunks',
                 'transcribe chunk 5', 'transcribe chunk 6',
-                'persist transcript', 'index transcript', 'clean up',
+                'persist transcript', 'index transcript', 'queue embedding', 'clean up',
             ])
             const row = await transcriptRow(transcript.id)
             expect(row).toMatchObject({status: 'complete', text: 'chunk 1 chunk 2 chunk 3 chunk 4 chunk 5 chunk 6', language: 'en', chunks_done: 6, chunks_total: 6})

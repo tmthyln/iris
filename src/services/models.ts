@@ -2,7 +2,7 @@ import type {D1Database, R2Bucket} from '@cloudflare/workers-types'
 import {asBoolean, asDate, asStringList} from "../lib/conversion";
 import {stripHtml} from "../lib/html";
 import {log} from "./utils/log";
-import type {ClientFeed, ClientFeedItem, ClientFeedItemPreview, ClientNotification, ClientTranscript, ClientTranscriptFull} from "../lib/schemas/responses";
+import type {ClientFeed, ClientFeedItem, ClientFeedItemPreview, ClientFindResult, ClientNotification, ClientTranscript, ClientTranscriptFull} from "../lib/schemas/responses";
 
 interface PersistOptions {
     onConflict?: 'update' | 'ignore'
@@ -551,6 +551,11 @@ export function toClientItemPreview(data: ServerFeedItem): ClientFeedItemPreview
         summary: data.summary,
         updated_at: data.updated_at,
     }
+}
+
+/** A Find result (`FindResultSchema`): the item's preview and its best-matching passage. */
+export function toClientFindResult(result: {item: ServerFeedItem, score: number, match: ClientFindResult['match']}): ClientFindResult {
+    return {item: toClientItemPreview(result.item), score: result.score, match: result.match}
 }
 
 /** An item with its content (`FeedItemSchema`). */

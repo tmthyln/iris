@@ -39,3 +39,12 @@ export function formatUpdateFrequency(days: number | null): string | null {
     if (days < 335) return every(Math.round(days / 30.44), 'month')
     return every(Math.round(days / 365.25), 'year')
 }
+
+/** A position in an episode as `m:ss`, or `h:mm:ss` past an hour. */
+export function formatTimestamp(seconds: number): string {
+    const total = Math.max(0, Math.floor(seconds))
+    const h = Math.floor(total / 3600)
+    const m = Math.floor((total % 3600) / 60)
+    const s = String(total % 60).padStart(2, '0')
+    return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`
+}

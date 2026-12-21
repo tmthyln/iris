@@ -10,7 +10,7 @@
  * own imports only), so tests do not use it. Instead:
  *  - outbound HTTP: `mockFetch()` stubs the global `fetch`
  *  - web push: `stubWebPush()` spies on the shared `web-push` object
- *  - queue / workflow / AI bindings: `testEnv()` swaps them for in-memory fakes
+ *  - queue / workflow / AI / Vectorize bindings: `testEnv()` swaps them for in-memory fakes
  */
 import {env} from 'cloudflare:workers'
 import {vi} from 'vitest'
@@ -24,7 +24,7 @@ import {type FeedProcessingTask} from '../types'
 
 const TABLES = [
     'notification', 'transcript', 'queue_item', 'feed_file', 'feed_source',
-    'feed_item', 'feed', 'push_subscription', 'text_search', 'text_search_key', 'stream',
+    'feed_item', 'feed', 'push_subscription', 'text_search', 'text_search_key', 'stream', 'embedding_chunk',
 ]
 
 /**
@@ -209,22 +209,66 @@ export function fakeWorkflow() {
 }
 
 /**
- * The real test bindings with the queue producer and the transcription
- * Workflow replaced by in-memory fakes (so tests can assert on enqueued tasks
+ * In-memory stand-in for the EMBEDDINGS Vectorize index (which has no local
+ * simulation): stores upserted vectors and answers queries by cosine
+ * similarity, best first.
+ */
+export function fakeVectorize() {
+    const vectors = new Map<string, VectorizeVector>()
+    const cosine = (a: readonly number[], b: readonly number[]) => {
+        let dot = 0, na = 0, nb = 0
+        for (let i = 0; i < a.length; i++) {
+            dot += a[i] * b[i]
+            na += a[i] * a[i]
+            nb += b[i] * b[i]
+        }
+        return na && nb ? dot / Math.sqrt(na * nb) : 0
+    }
+    return {
+        vectors,
+        upsert: vi.fn((batch: VectorizeVector[]) => {
+            for (const vector of batch) vectors.set(vector.id, vector)
+            return Promise.resolve({mutationId: 'upsert'})
+        }),
+        deleteByIds: vi.fn((ids: string[]) => {
+            // As the service does.
+            if (ids.length > 100) return Promise.reject(new Error('40007: too many ids in payload; max id count is 100'))
+            for (const id of ids) vectors.delete(id)
+            return Promise.resolve({mutationId: 'delete'})
+        }),
+        query: vi.fn((query: number[], options: VectorizeQueryOptions = {}) => {
+            const matches = [...vectors.values()]
+                .filter(vector => options.namespace === undefined || vector.namespace === options.namespace)
+                .map(vector => ({id: vector.id, score: cosine(query, Array.from(vector.values))}))
+                .sort((a, b) => b.score - a.score)
+                .slice(0, options.topK ?? 5)
+            return Promise.resolve({matches, count: matches.length})
+        }),
+    }
+}
+
+export type FakeVectorize = ReturnType<typeof fakeVectorize>
+
+/**
+ * The real test bindings with the queue producer, the transcription
+ * Workflow and the Vectorize index replaced by in-memory fakes (so tests can assert on enqueued tasks
  * and started instances), plus any per-test overrides.
  */
 export function testEnv(overrides: Partial<Env> = {}) {
     const queue = fakeQueue()
     const workflow = fakeWorkflow()
+    const vectorize = fakeVectorize()
     return {
         env: {
             ...env,
             FEED_PROCESSING_QUEUE: queue as unknown as Queue,
             TRANSCRIBE_WORKFLOW: workflow as unknown as Env['TRANSCRIBE_WORKFLOW'],
+            EMBEDDINGS: vectorize as unknown as VectorizeIndex,
             ...overrides,
         } as Env,
         queue,
         workflow,
+        vectorize,
     }
 }
 

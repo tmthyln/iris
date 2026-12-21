@@ -161,7 +161,7 @@ import {
     type RssItemSpec,
 } from './testing/fixtures'
 
-import {setFeedItemSummary, updateFeed} from './crud'
+import {setEmbeddingSourceHash, setFeedItemSummary, updateFeed} from './crud'
 import {summarySourceHash} from './summary'
 
 const db = env.DB
@@ -260,7 +260,28 @@ describe('refreshFeed', () => {
 
         await refreshFeed('feed-a', testEnvironment)
 
-        expect(queue.tasks()).toEqual([{type: 'summarize-feed-item', feedItemGuid: 'ep-long'}])
+        expect(queue.tasks().filter(t => t.type === 'summarize-feed-item')).toEqual([{type: 'summarize-feed-item', feedItemGuid: 'ep-long'}])
+    })
+
+    test('queues embedding for new, never-embedded and changed items only', async () => {
+        await seedFeed({guid: 'feed-a'})
+        await seedFeedSource('feed-a', {feed_url: SOURCE_URL})
+        const spec = [
+            {guid: 'ep-new', title: 'New', pubDate: pubDate(3), description: 'new'},
+            {guid: 'ep-same', title: 'Same', pubDate: pubDate(1), description: 'same'},
+            {guid: 'ep-changed', title: 'Changed', pubDate: pubDate(2), description: 'before'},
+        ]
+        mockFetch({[SOURCE_URL]: rssResponse(spec.slice(1))})
+        await refreshFeed('feed-a', testEnv().env)
+        for (const guid of ['ep-same', 'ep-changed']) await setEmbeddingSourceHash(db, guid, 'embedded')
+
+        spec[2] = {...spec[2], description: 'after'}
+        mockFetch({[SOURCE_URL]: rssResponse(spec)})
+        const {env: testEnvironment, queue} = testEnv()
+        await refreshFeed('feed-a', testEnvironment)
+
+        expect(queue.tasks().filter(t => t.type === 'embed-feed-item').map(t => t.feedItemGuid).sort())
+            .toEqual(['ep-changed', 'ep-new'])
     })
 
     test('does not queue a summary again for an unchanged description, and clears one whose description changed', async () => {
@@ -283,7 +304,7 @@ describe('refreshFeed', () => {
 
         await refreshFeed('feed-a', testEnvironment)
 
-        expect(queue.tasks()).toEqual([{type: 'summarize-feed-item', feedItemGuid: 'ep-rewritten'}])
+        expect(queue.tasks().filter(t => t.type === 'summarize-feed-item')).toEqual([{type: 'summarize-feed-item', feedItemGuid: 'ep-rewritten'}])
         const {results} = await db.prepare('SELECT guid, summary FROM feed_item ORDER BY guid').all<{guid: string, summary: string | null}>()
         expect(results).toEqual([
             {guid: 'ep-rewritten', summary: null},

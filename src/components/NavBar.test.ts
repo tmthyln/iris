@@ -1,7 +1,9 @@
 import {type VueWrapper} from '@vue/test-utils'
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
 import client from '../client.ts'
-import {flushPromises, makeItem, ok, stubClient, mountApp} from '../testing/helpers.ts'
+import {err, flushPromises, makeItem, ok, stubClient, mountApp} from '../testing/helpers.ts'
+import {useQueueStore} from '../stores/queue.ts'
+import type {FindResult} from '../types.ts'
 import NavBar from './NavBar.vue'
 
 beforeEach(() => {
@@ -141,5 +143,100 @@ describe('commands', () => {
 
         expect(vi.mocked(client.refreshAllFeeds)).toHaveBeenCalledOnce()
         expect(wrapper.find('.modal').classes()).not.toContain('is-active')
+    })
+})
+
+describe('finding', () => {
+    function findResult(overrides: Partial<FindResult['match']> = {}, item = makeItem({title: 'Bees in winter'})): FindResult {
+        return {item, score: 0.8, match: {source: 'item', text: 'How hives get through the cold.', start_seconds: null, ...overrides}}
+    }
+
+    async function openFind(wrapper: VueWrapper) {
+        const input = await openSearch(wrapper)
+        const tab = wrapper.findAll('.tabs a').find(a => a.text() === 'Find')!
+        await tab.trigger('click')
+        return input
+    }
+
+    beforeEach(() => localStorage.removeItem('iris-search-mode'))
+
+    it('finds on Enter, not while typing, and shows each item with its passage', async () => {
+        stubClient('searchFeedItems', ok([]))
+        stubClient('findFeedItems', ok({results: [findResult()]}))
+        const {wrapper} = await mountApp(NavBar)
+
+        const input = await openFind(wrapper)
+        await input.setValue('how bees survive the cold')
+        await vi.advanceTimersByTimeAsync(300)
+        await flushPromises()
+        expect(vi.mocked(client.findFeedItems)).not.toHaveBeenCalled()
+        expect(vi.mocked(client.searchFeedItems)).not.toHaveBeenCalled()
+        expect(wrapper.find('.help').text()).toBe('Press Enter to find')
+
+        await input.trigger('keyup.enter')
+        await flushPromises()
+
+        expect(vi.mocked(client.findFeedItems)).toHaveBeenCalledExactlyOnceWith('how bees survive the cold', {limit: 20})
+        const hit = wrapper.find('.find-results .search-result')
+        expect(hit.find('.search-result-title').text()).toBe('Bees in winter')
+        expect(hit.find('.search-result-snippet').text()).toBe('How hives get through the cold.')
+        expect(localStorage.getItem('iris-search-mode')).toBe('find')
+    })
+
+    it('opens the selected result with Enter, and finds again once the query changes', async () => {
+        const result = findResult()
+        stubClient('findFeedItems', ok({results: [result]}))
+        const {wrapper, router} = await mountApp(NavBar)
+        const input = await openFind(wrapper)
+        await input.setValue('bees in the cold')
+        await input.trigger('keyup.enter')
+        await flushPromises()
+
+        await input.trigger('keydown', {key: 'ArrowDown'})
+        await input.trigger('keyup.enter')
+        await flushPromises()
+        expect(router.currentRoute.value.params.guid).toBe(result.item.guid)
+    })
+
+    it('plays a transcript passage from where it is spoken', async () => {
+        const result = findResult({source: 'transcript', text: 'We wrap the hives.', start_seconds: 754})
+        stubClient('findFeedItems', ok({results: [result]}))
+        const {wrapper} = await mountApp(NavBar)
+        const queue = useQueueStore()
+        const play = vi.spyOn(queue, 'playItemFrom').mockResolvedValue()
+
+        const input = await openFind(wrapper)
+        await input.setValue('wrapping hives')
+        await input.trigger('keyup.enter')
+        await flushPromises()
+
+        const button = wrapper.find('.play-from')
+        expect(button.text()).toContain('12:34')
+        await button.trigger('click')
+        expect(play).toHaveBeenCalledExactlyOnceWith(result.item, 754)
+        expect(wrapper.find('.modal').classes()).not.toContain('is-active')
+    })
+
+    it('says when nothing was found, or Find failed', async () => {
+        vi.spyOn(console, 'error').mockImplementation(() => undefined)
+        stubClient('findFeedItems', ok({results: []}))
+        const {wrapper} = await mountApp(NavBar)
+        const input = await openFind(wrapper)
+        await input.setValue('nothing like this')
+        await input.trigger('keyup.enter')
+        await flushPromises()
+        expect(wrapper.find('.find-results').text()).toContain('Nothing found')
+
+        stubClient('findFeedItems', err(503))
+        await input.setValue('something else entirely')
+        await input.trigger('keyup.enter')
+        await flushPromises()
+        expect(wrapper.find('.find-results').text()).toContain('Find is unavailable right now')
+
+        // Enter on the same text tries again.
+        stubClient('findFeedItems', ok({results: [findResult()]}))
+        await input.trigger('keyup.enter')
+        await flushPromises()
+        expect(wrapper.find('.find-results').text()).toContain('Bees in winter')
     })
 })

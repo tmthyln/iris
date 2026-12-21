@@ -110,6 +110,21 @@ export const StreamSchema = z.strictObject({
     updated_at: z.string().nullable(),
 })
 
+/** One Find (semantic search) result: an item and the passage that matched best. */
+export const FindResultSchema = z.strictObject({
+    item: FeedItemPreviewSchema,
+    /** Cosine similarity of the query and the passage; larger is nearer. */
+    score: z.number(),
+    match: z.strictObject({
+        /** Whether the passage is from the item's text or its transcript. */
+        source: z.enum(['item', 'transcript']),
+        /** The passage, cut to a snippet. */
+        text: z.string(),
+        /** Where a transcript passage starts in the episode, when known. */
+        start_seconds: z.number().nullable(),
+    }),
+})
+
 export type ClientFeed = z.output<typeof FeedSchema>
 export type ClientFeedItemPreview = z.output<typeof FeedItemPreviewSchema>
 export type ClientFeedItem = z.output<typeof FeedItemSchema>
@@ -117,3 +132,4 @@ export type ClientTranscript = z.output<typeof TranscriptSchema>
 export type ClientTranscriptFull = z.output<typeof TranscriptFullSchema>
 export type ClientNotification = z.output<typeof NotificationSchema>
 export type ClientStream = z.output<typeof StreamSchema>
+export type ClientFindResult = z.output<typeof FindResultSchema>

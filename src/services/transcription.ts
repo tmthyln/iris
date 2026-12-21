@@ -5,6 +5,7 @@ import {isPinnedAudio, pinFeedItemAudio, updateTranscriptStatus} from "./crud";
 import {ServerFeedItem, ServerTranscript} from "./models";
 import {FETCH_USER_AGENT} from "./utils/files";
 import {log, type TaskTrace, withLogContext} from "./utils/log";
+import {dispatchTasks} from "./tasks";
 import {ADTS_HEADER_BYTES, adtsHeader, findMoov, firstAdtsFrame, parseAacTrack} from "./utils/mp4";
 
 export const TRANSCRIPT_DEFAULT_MODEL = '@cf/openai/whisper-large-v3-turbo'
@@ -736,6 +737,15 @@ export async function runTranscription(transcriptId: number, env: Env, step: Wor
                 await feedItem?.refreshTextSearch(env.DB)
             } catch (err) {
                 log.error('Refreshing the search index after transcription failed', {error: err})
+            }
+        })
+        await step.do('queue embedding', async () => {
+            // Find (semantic search) covers the transcript once it is embedded;
+            // that failing must not fail the transcript either.
+            try {
+                await dispatchTasks(env, [{type: 'embed-feed-item', feedItemGuid: job.feedItemGuid}])
+            } catch (err) {
+                log.error('Queueing the embedding after transcription failed', {error: err})
             }
         })
     } catch (err) {

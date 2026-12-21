@@ -239,6 +239,8 @@ export interface FeedItemFingerprint {
     date: Date | null
     content_hash: string | null
     summary_source_hash: string | null
+    /** The hash of what the item was last embedded from; null if never (src/services/embeddings.ts). */
+    embedding_source_hash: string | null
     /** The stored columns ingest writes that content_hash leaves out, as `unhashedColumns` renders them. */
     unhashed: string
     /** Whether the item has its text_search row (through text_search_key); a refresh rewrites one that hasn't. */
@@ -365,7 +367,7 @@ export async function getFeedItemFingerprintsByGuids(
         // on source_feed it reads every item of the feed instead (#217).
         const {results} = await db
             .prepare(`
-                SELECT feed_item.guid, feed_item.date, feed_item.content_hash, feed_item.summary_source_hash,
+                SELECT feed_item.guid, feed_item.date, feed_item.content_hash, feed_item.summary_source_hash, feed_item.embedding_source_hash,
                        feed_item.season, feed_item.episode, feed_item.enclosure_length, feed_item.enclosure_type,
                        feed_item.duration_unit, feed_item.keywords,
                        text_search_key.id IS NOT NULL AS indexed
@@ -373,13 +375,14 @@ export async function getFeedItemFingerprintsByGuids(
                 LEFT JOIN text_search_key ON text_search_key.table_name = 'feed_item' AND text_search_key.guid = feed_item.guid
                 WHERE +feed_item.source_feed = ? AND feed_item.guid IN (${placeholders})`)
             .bind(feedGuid, ...chunk)
-            .all<Parameters<typeof unhashedColumns>[0] & {guid: string, content_hash: string | null, summary_source_hash: string | null, indexed: number}>()
+            .all<Parameters<typeof unhashedColumns>[0] & {guid: string, content_hash: string | null, summary_source_hash: string | null, embedding_source_hash: string | null, indexed: number}>()
 
         for (const row of results) {
             fingerprints.set(row.guid, {
                 date: row.date ? new Date(row.date) : null,
                 content_hash: row.content_hash,
                 summary_source_hash: row.summary_source_hash,
+                embedding_source_hash: row.embedding_source_hash,
                 unhashed: unhashedColumns(row),
                 indexed: row.indexed === 1,
             })
@@ -567,6 +570,114 @@ export async function setFeedItemSummary(db: D1Database, guid: string, summary: 
         .prepare('UPDATE feed_item SET summary = ?, summary_source_hash = ? WHERE guid = ?')
         .bind(summary, sourceHash, guid)
         .run()
+}
+
+/******************************************************************************
+ * Embeddings (semantic search, src/services/embeddings.ts)
+ *****************************************************************************/
+
+/** D1 allows at most 100 bound parameters per statement. */
+const MAX_BOUND = 100
+
+export interface EmbeddingChunkInput {
+    source: 'item' | 'transcript'
+    chunk_index: number
+    text: string
+    start_seconds: number | null
+}
+
+export interface EmbeddingChunkRow extends EmbeddingChunkInput {
+    id: number
+    feed_item_guid: string
+}
+
+export async function getEmbeddingSourceHash(db: D1Database, guid: string) {
+    const row = await db
+        .prepare('SELECT embedding_source_hash FROM feed_item WHERE guid = ?')
+        .bind(guid)
+        .first<{embedding_source_hash: string | null}>()
+    return row?.embedding_source_hash ?? null
+}
+
+export async function setEmbeddingSourceHash(db: D1Database, guid: string, hash: string | null) {
+    await db
+        .prepare('UPDATE feed_item SET embedding_source_hash = ? WHERE guid = ?')
+        .bind(hash, guid)
+        .run()
+}
+
+/** Items never embedded, oldest first, for the backfill command. */
+export async function getUnembeddedFeedItemGuids(db: D1Database, limit: number) {
+    const {results} = await db
+        .prepare('SELECT guid FROM feed_item WHERE embedding_source_hash IS NULL ORDER BY date LIMIT ?')
+        .bind(limit)
+        .all<{guid: string}>()
+    return results.map(row => row.guid)
+}
+
+export async function getEmbeddingChunkIds(db: D1Database, guid: string) {
+    const {results} = await db
+        .prepare('SELECT id FROM embedding_chunk WHERE feed_item_guid = ?')
+        .bind(guid)
+        .all<{id: number}>()
+    return results.map(row => row.id)
+}
+
+/** Insert an item's chunks in one batch; answers their ids, in order (the vectors' ids). */
+export async function insertEmbeddingChunks(db: D1Database, guid: string, chunks: readonly EmbeddingChunkInput[]) {
+    if (chunks.length === 0) return []
+    const results = await db.batch<{id: number}>(chunks.map(chunk => db
+        .prepare('INSERT INTO embedding_chunk (feed_item_guid, source, chunk_index, text, start_seconds) VALUES (?, ?, ?, ?, ?) RETURNING id')
+        .bind(guid, chunk.source, chunk.chunk_index, chunk.text, chunk.start_seconds)))
+    return results.map(result => result.results[0].id)
+}
+
+export async function deleteEmbeddingChunks(db: D1Database, ids: readonly number[]) {
+    for (let i = 0; i < ids.length; i += MAX_BOUND) {
+        const chunk = ids.slice(i, i + MAX_BOUND)
+        await db
+            .prepare(`DELETE FROM embedding_chunk WHERE id IN (${chunk.map(() => '?').join(',')})`)
+            .bind(...chunk)
+            .run()
+    }
+}
+
+export async function getEmbeddingChunksByIds(db: D1Database, ids: readonly number[]) {
+    const chunks = new Map<number, EmbeddingChunkRow>()
+    for (let i = 0; i < ids.length; i += MAX_BOUND) {
+        const slice = ids.slice(i, i + MAX_BOUND)
+        const {results} = await db
+            .prepare(`SELECT * FROM embedding_chunk WHERE id IN (${slice.map(() => '?').join(',')})`)
+            .bind(...slice)
+            .all<EmbeddingChunkRow>()
+        for (const row of results) chunks.set(row.id, row)
+    }
+    return chunks
+}
+
+export async function getFeedItemsByGuids(db: D1Database, guids: readonly string[]) {
+    const items = new Map<string, ServerFeedItem>()
+    for (let i = 0; i < guids.length; i += MAX_BOUND) {
+        const slice = guids.slice(i, i + MAX_BOUND)
+        const {results} = await db
+            .prepare(`SELECT * FROM feed_item WHERE guid IN (${slice.map(() => '?').join(',')})`)
+            .bind(...slice)
+            .all<RawFeedItem>()
+        for (const row of results) items.set(row.guid, new ServerFeedItem(row))
+    }
+    return items
+}
+
+/** The item's most recently completed transcript, the one embedded with it. */
+export async function getLatestCompleteTranscript(db: D1Database, guid: string) {
+    const row = await db
+        .prepare(`
+            SELECT * FROM transcript
+            WHERE feed_item_guid = ? AND status = 'complete' AND text IS NOT NULL
+            ORDER BY completed_at DESC, id DESC LIMIT 1`)
+        .bind(guid)
+        .first<RawTranscript>()
+    return row ? new ServerTranscript(row) : null
 }
 
 /******************************************************************************

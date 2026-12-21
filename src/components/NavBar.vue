@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import {ref, computed, nextTick, watch} from "vue";
 import {useRouter} from "vue-router";
-import {refDebounced, onKeyStroke, useIntersectionObserver} from "@vueuse/core";
+import {refDebounced, onKeyStroke, useIntersectionObserver, useLocalStorage} from "@vueuse/core";
 import client from "../client.ts";
-import type {FeedItemPreview} from "../types.ts";
-import {useInfiniteQuery} from "@pinia/colada";
+import {unescapeHTML} from "../htmlproc.ts";
+import type {FeedItemPreview, FindResult} from "../types.ts";
+import {useInfiniteQuery, useQuery} from "@pinia/colada";
+import {useQueueStore} from "../stores/queue.ts";
+import {formatTimestamp} from "../format.ts";
 import NotificationBell from "./NotificationBell.vue";
 
 const router = useRouter()
@@ -24,10 +27,15 @@ const debouncedInput = refDebounced(searchInput, 300)
 
 const isCommand = computed(() => searchInput.value.startsWith('/'))
 
+// Search matches the words typed, as they are typed; Find matches a
+// description by meaning (semantic search), once Enter is pressed.
+type SearchMode = 'search' | 'find'
+const mode = useLocalStorage<SearchMode>('iris-search-mode', 'search')
+
 // The query searched for, once typing settles: at least 3 characters.
 const searchQuery = computed(() => {
     const query = debouncedInput.value.trim()
-    return !debouncedInput.value.startsWith('/') && query.length >= 3 ? query : ''
+    return mode.value === 'search' && !debouncedInput.value.startsWith('/') && query.length >= 3 ? query : ''
 })
 
 // ['search', q]: offset pages (results are ordered by rank, which has no
@@ -50,15 +58,47 @@ const search = useInfiniteQuery(() => ({
 // Only for the input as it is now: nothing while it is too short or a command.
 const searchResults = computed<FeedItemPreview[]>(() => {
     const current = searchInput.value.trim()
-    if (isCommand.value || current.length < 3 || searchQuery.value === '') return []
+    if (mode.value !== 'search' || isCommand.value || current.length < 3 || searchQuery.value === '') return []
     return search.data.value?.pages.flat() ?? []
 })
 const searchLoading = computed(() => search.asyncStatus.value === 'loading')
 const searchHasMore = computed(() => searchResults.value.length > 0 && search.hasNextPage.value)
-const placeholder = computed(() => isCommand.value ? 'Enter command...' : 'Search posts and podcasts...')
+
+const FIND_LIMIT = 20
+// The description found, set on Enter: it is written as a whole, and
+// embedding every pause in the typing would only flicker half-sentences.
+const findQuery = ref('')
+// ['find', q]: one ranked page, kept briefly and never persisted.
+const find = useQuery(() => ({
+    key: ['find', findQuery.value],
+    enabled: mode.value === 'find' && findQuery.value !== '',
+    query: async () => {
+        const result = await client.findFeedItems(findQuery.value, {limit: FIND_LIMIT})
+        if (!result.ok) throw new Error(result.error)
+        return result.data.results
+    },
+    staleTime: 5 * 60_000,
+    gcTime: 10 * 60_000,
+}))
+const findActive = computed(() => mode.value === 'find' && !isCommand.value && findQuery.value !== '')
+const findResults = computed<FindResult[]>(() => findActive.value ? find.data.value ?? [] : [])
+const findLoading = computed(() => findActive.value && find.asyncStatus.value === 'loading')
+const findFailed = computed(() => findActive.value && find.status.value === 'error' && !findLoading.value)
+const findEmpty = computed(() => findActive.value && find.status.value === 'success' && !findLoading.value && findResults.value.length === 0)
+// Typed something other than what was last found: Enter finds it.
+const findPending = computed(() => {
+    const current = searchInput.value.trim()
+    return mode.value === 'find' && !isCommand.value && current.length >= 3 && current !== findQuery.value
+})
+
+const placeholder = computed(() => {
+    if (isCommand.value) return 'Enter command...'
+    return mode.value === 'find' ? 'Describe what you are looking for...' : 'Search posts and podcasts...'
+})
 
 const commands = [
     {name: 'refresh all', description: 'Refresh all feed subscriptions'},
+    {name: 'embed missing', description: 'Add items not indexed yet to Find'},
 ]
 
 const commandQuery = computed(() => isCommand.value ? searchInput.value.slice(1).trim().toLowerCase() : '')
@@ -69,9 +109,10 @@ const matchingCommands = computed(() => {
 })
 
 const selectedIndex = ref(-1)
-const listLength = computed(() =>
-    isCommand.value ? matchingCommands.value.length : searchResults.value.length
-)
+const listLength = computed(() => {
+    if (isCommand.value) return matchingCommands.value.length
+    return mode.value === 'find' ? findResults.value.length : searchResults.value.length
+})
 
 watch(searchInput, () => {
     selectedIndex.value = -1
@@ -129,6 +170,29 @@ function selectResult(result: FeedItemPreview) {
     closeSearch()
 }
 
+function setMode(next: SearchMode) {
+    mode.value = next
+    selectedIndex.value = -1
+    searchInputEl.value?.focus()
+}
+
+function runFind() {
+    const query = searchInput.value.trim()
+    if (query.length < 3) return
+    // The same text again only tries again after a failure.
+    if (query === findQuery.value) void find.refresh()
+    findQuery.value = query
+    selectedIndex.value = -1
+}
+
+// A passage from a transcript plays the episode from where it is spoken.
+const queueStore = useQueueStore()
+function playFrom(result: FindResult) {
+    if (result.match.start_seconds === null) return
+    void queueStore.playItemFrom(result.item, result.match.start_seconds)
+    closeSearch()
+}
+
 async function handleSubmit() {
     if (isCommand.value) {
         if (selectedIndex.value >= 0) {
@@ -139,6 +203,10 @@ async function handleSubmit() {
             }
         }
         await executeCommand(searchInput.value.slice(1).trim())
+    } else if (mode.value === 'find') {
+        const selected = findResults.value[selectedIndex.value]
+        if (selectedIndex.value >= 0 && selected && !findPending.value) selectResult(selected.item)
+        else runFind()
     } else if (selectedIndex.value >= 0 && searchResults.value[selectedIndex.value]) {
         selectResult(searchResults.value[selectedIndex.value])
     }
@@ -153,6 +221,16 @@ async function executeCommand(command: string) {
         if (result.ok) {
             commandStatus.value = 'success'
             console.log(`Queued a refresh for ${result.data.queuedCount} feeds`)
+        } else {
+            commandStatus.value = 'error'
+        }
+        closeSearch()
+    } else if (cmd === 'embed' && args[0] === 'missing') {
+        commandStatus.value = 'running'
+        const result = await client.embedMissing()
+        if (result.ok) {
+            commandStatus.value = 'success'
+            console.log(`Queued embeddings for ${result.data.queuedCount} items`)
         } else {
             commandStatus.value = 'error'
         }
@@ -284,6 +362,16 @@ function makeSnippet(result: FeedItemPreview, query: string): string {
       <div class="modal-background is-transparent" @click="closeSearch" />
       <div class="modal-card">
         <section class="modal-card-body">
+          <div class="tabs is-small mb-3">
+            <ul>
+              <li :class="{'is-active': mode === 'search'}">
+                <a title="Match the words you type" @mousedown.prevent @click="setMode('search')">Search</a>
+              </li>
+              <li :class="{'is-active': mode === 'find'}">
+                <a title="Find posts and episodes by what they are about" @mousedown.prevent @click="setMode('find')">Find</a>
+              </li>
+            </ul>
+          </div>
           <div class="field">
             <div class="control has-icons-right">
               <input
@@ -304,12 +392,23 @@ function makeSnippet(result: FeedItemPreview, query: string): string {
                 <span class="material-symbols-outlined">close</span>
               </span>
             </div>
-            <p v-if="!isCommand" class="help">
+            <p v-if="!isCommand && mode === 'search'" class="help">
               <template v-if="searchInput.trim().length === 0">
                 Type "/" to enter a command
               </template>
               <template v-else-if="searchInput.trim().length < 3">
                 Type at least 3 characters to search
+              </template>
+            </p>
+            <p v-if="!isCommand && mode === 'find'" class="help">
+              <template v-if="searchInput.trim().length === 0">
+                Describe a post or episode in your own words, then press Enter. Type "/" to enter a command
+              </template>
+              <template v-else-if="searchInput.trim().length < 3">
+                Type at least 3 characters to find
+              </template>
+              <template v-else-if="findPending">
+                Press Enter to find
               </template>
             </p>
 
@@ -326,7 +425,48 @@ function makeSnippet(result: FeedItemPreview, query: string): string {
               </div>
             </div>
 
-            <div v-if="!isCommand && (searchResults.length || searchLoading)" ref="searchResultsEl" class="search-results mt-2">
+            <div v-if="findActive && (findResults.length || findLoading || findFailed || findEmpty)" class="search-results find-results mt-2">
+              <div v-if="findLoading && !findResults.length" class="px-3 py-2 has-text-grey">
+                Finding...
+              </div>
+              <div v-if="findFailed" class="px-3 py-2 has-text-danger">
+                Find is unavailable right now
+              </div>
+              <div
+                v-for="(result, i) in findResults"
+                :key="result.item.guid"
+                class="search-result px-3 py-2"
+                :class="{'is-selected': i === selectedIndex}"
+                @click="selectResult(result.item)"
+              >
+                <div class="is-flex is-justify-content-space-between is-align-items-baseline">
+                  <span class="has-text-weight-medium search-result-title">{{ unescapeHTML(result.item.title) }}</span>
+                  <span class="has-text-grey is-size-7 ml-2 is-flex-shrink-0">{{ formatDate(result.item.date) }}</span>
+                </div>
+                <div class="search-result-snippet is-size-7 has-text-grey-dark mt-1">
+                  <button
+                    v-if="result.match.start_seconds !== null"
+                    type="button"
+                    class="button is-small is-rounded play-from mr-1"
+                    :title="`Play from ${formatTimestamp(result.match.start_seconds)}`"
+                    @click.stop="playFrom(result)"
+                  >
+                    <span class="icon is-small"><span class="material-symbols-outlined">play_arrow</span></span>
+                    <span>{{ formatTimestamp(result.match.start_seconds) }}</span>
+                  </button>
+                  <span v-else-if="result.match.source === 'transcript'" class="has-text-grey mr-1">Transcript:</span>
+                  <!-- A post of pictures alone matches by them, with only its title to show. -->
+                  <template v-if="result.match.text !== unescapeHTML(result.item.title)">
+                    {{ result.match.text }}
+                  </template>
+                </div>
+              </div>
+              <div v-if="findEmpty" class="px-3 py-2 has-text-grey">
+                Nothing found
+              </div>
+            </div>
+
+            <div v-if="!isCommand && mode === 'search' && (searchResults.length || searchLoading)" ref="searchResultsEl" class="search-results mt-2">
               <div v-if="searchLoading && !searchResults.length" class="px-3 py-2 has-text-grey">
                 Searching...
               </div>
@@ -419,6 +559,13 @@ function makeSnippet(result: FeedItemPreview, query: string): string {
     border-radius: 2px;
     font-weight: 600;
     padding: 0 1px;
+}
+
+.play-from {
+    height: 1.6em;
+    padding: 0 0.5em;
+    font-size: 0.7rem;
+    vertical-align: baseline;
 }
 
 .mobile-search-button {

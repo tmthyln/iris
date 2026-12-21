@@ -12,6 +12,7 @@ import {
     toClientFeed,
     toClientItem,
     toClientItemPreview,
+    toClientFindResult,
     toClientTranscript,
     toClientTranscriptFull,
 } from './models'
@@ -28,6 +29,7 @@ import {
     getLatestItemVersion,
     getFeedItems,
     getFeedItemsForFeed,
+    getUnembeddedFeedItemGuids,
     getStreamItems,
     getStream,
     builtinClientStreams,
@@ -53,13 +55,14 @@ import {
     updateFeedItem,
     updateFeedUpdateFrequency,
 } from './crud'
-import type { RefreshFeedTask, PlanFeedArchivesTask } from "./types";
+import type { RefreshFeedTask, PlanFeedArchivesTask, EmbedFeedItemTask } from "./types";
 import {fetchRssFile, parseRssText, FETCH_USER_AGENT} from "./utils/files";
 import {fanOutPushWithContext, loadPushFanOutContext} from "./utils/push";
 import {getQueue} from "./queue";
 import {failIfOrphaned, servePinnedAudio, TRANSCRIPT_DEFAULT_MODEL, transcriptInstanceId, type TranscribeParams} from "./transcription";
 import {dispatchTasks} from "./tasks";
 import {findLinkedItems} from "./links";
+import {findFeedItems} from "./embeddings";
 import {decodeCursor} from './utils/cursor'
 import {apiError, jsonBody, queryParams} from './validation'
 import {
@@ -68,6 +71,7 @@ import {
     FeedCreateSchema,
     FeedItemsQuerySchema,
     FeedPatchSchema,
+    FindQuerySchema,
     ItemListQuerySchema,
     ItemPatchSchema,
     MAX_CHANGES_PAGE,
@@ -143,6 +147,24 @@ const searchRoutes = new Hono<Bindings>()
         const results = await searchFeedItems(c.env.DB, query, { limit, offset })
 
         return c.json(results.map(item => toClientItemPreview(item)), 200)
+    })
+    // Find: semantic search over items' text and transcripts (src/services/embeddings.ts).
+    // A query in the user's own words ("the episode about bees in winter"), unlike Search's
+    // exact text; ranked by meaning, one page.
+    .get('/find', queryParams(FindQuerySchema), async (c) => {
+        const {q: query = '', limit = 20} = c.req.valid('query')
+        if (query.length < 3) {
+            return c.json({results: []}, 200)
+        }
+
+        let results
+        try {
+            results = await findFeedItems(c.env, query, limit)
+        } catch (error) {
+            log.error('Find failed', {error})
+            return apiError(c, 503, 'Find is unavailable right now')
+        }
+        return c.json({results: results.map(result => toClientFindResult(result))}, 200)
     })
 
 /******************************************************************************
@@ -623,6 +645,16 @@ const commandRoutes = new Hono<Bindings>()
         })))
 
         return c.json({queuedCount: feeds.length}, 202)
+    })
+    .post('/command/embed-missing', async (c) => {
+        // Backfill Find's index: items ingested before embeddings, or only in
+        // archive snapshots no refresh sees again. A Preview runs the tasks
+        // inside the request, so it takes a few at a time.
+        const limit = c.env.TASK_RUNNER === 'inline' ? 25 : 10_000
+        const guids = await getUnembeddedFeedItemGuids(c.env.DB, limit)
+        await dispatchTasks(c.env, guids.map((feedItemGuid): EmbedFeedItemTask => ({type: 'embed-feed-item', feedItemGuid})))
+
+        return c.json({queuedCount: guids.length}, 202)
     })
 
 /******************************************************************************

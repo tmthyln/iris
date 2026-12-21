@@ -4,10 +4,14 @@ import {getFeedItemsByUrls} from './crud'
 
 const ANCHOR_HREF = /<a\s[^>]*?\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/gi
 
-const ENTITIES: Record<string, string> = {amp: '&', quot: '"', apos: "'", lt: '<', gt: '>'}
+const ENTITIES: Record<string, string> = {
+    amp: '&', quot: '"', apos: "'", lt: '<', gt: '>', nbsp: ' ',
+    lsquo: '‘', rsquo: '’', ldquo: '“', rdquo: '”', ndash: '–', mdash: '—', hellip: '…',
+}
 
-function decodeEntities(value: string) {
-    return value.replace(/&(#x[\da-f]+|#\d+|amp|quot|apos|lt|gt);/gi, (entity, name: string) => {
+/** Numeric character references and the named ones feeds use; others stay as they are. */
+export function decodeEntities(value: string) {
+    return value.replace(/&(#x[\da-f]+|#\d+|[a-z]+);/gi, (entity, name: string) => {
         if (name[0] !== '#') return ENTITIES[name.toLowerCase()] ?? entity
         const code = name[1] === 'x' || name[1] === 'X' ? parseInt(name.slice(2), 16) : parseInt(name.slice(1), 10)
         return Number.isFinite(code) && code <= 0x10ffff ? String.fromCodePoint(code) : entity

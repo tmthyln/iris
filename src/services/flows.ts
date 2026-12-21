@@ -21,6 +21,7 @@ import type {FetchArchiveSnapshotTask} from "./types";
 import {log, traced} from "./utils/log";
 import {clearSummaries, planSummaries} from "./summary";
 import {dispatchTasks} from "./tasks";
+import {planEmbeddings} from "./embeddings";
 
 export type FeedItemClassification = 'new' | 'updated' | 'skip'
 
@@ -147,6 +148,7 @@ export async function refreshFeed(feedGuid: string, env: Env, ctx?: ExecutionCon
         }, ({item}) => ({feedGuid, feedUrl: feedSource.feed_url, cachedFile: feedFile.cached_file, ...itemFields(item)}))
 
         await summarizeIngested(env, items, fingerprints)
+        await embedIngested(env, classified.map(({item, content_hash}) => ({guid: item.guid, content_hash})), fingerprints)
 
         // raise the cutoff so a later source in the same refresh doesn't
         // re-classify what we just persisted as 'new'
@@ -433,6 +435,7 @@ export async function fetchArchiveSnapshot(task: FetchArchiveSnapshotTask, env: 
     }, item => ({feedGuid: task.feedGuid, feedUrl: task.snapshotUrl, cachedFile: filename, ...itemFields(item)}))
 
     await summarizeIngested(env, added, known)
+    await embedIngested(env, added, known)
 
     // Older items can still be among the newest 21 the frequency is taken
     // from: a live feed often lists only its latest few.
@@ -498,5 +501,19 @@ async function summarizeIngested(
 ) {
     const {tasks, stale} = await planSummaries(items, existing)
     await clearSummaries(env.DB, stale)
+    if (tasks.length > 0) await dispatchTasks(env, tasks)
+}
+
+/**
+ * Queue embedding (semantic search) for ingested items that are new, never
+ * embedded, or changed. `existing` is the items' state from before they were
+ * persisted; an item without `content_hash` counts as changed only if new.
+ */
+async function embedIngested(
+    env: Env,
+    items: ReadonlyArray<{guid: string, content_hash?: string | null}>,
+    existing: ReadonlyMap<string, FeedItemFingerprint>,
+) {
+    const tasks = planEmbeddings(items.map(({guid, content_hash}) => ({guid, content_hash})), existing)
     if (tasks.length > 0) await dispatchTasks(env, tasks)
 }
