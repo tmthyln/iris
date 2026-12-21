@@ -15,8 +15,6 @@ import {
     getAdjacentFeedItems,
     getAllPushSubscriptions,
     getBookmarkedFeedItems,
-    getFeedFilesForFeed,
-    getFeedItemDateRange,
     getFeedItemFingerprintsByGuids,
     unhashedColumns,
     getFeedItems,
@@ -448,35 +446,6 @@ describe('getFeedItemsForFeed', () => {
  * getFeedFilesForFeed
  *****************************************************************************/
 
-describe('getFeedFilesForFeed', () => {
-    async function insertFile(feedUrl: string, feedGuid: string, fetchedAt: string, hash: string) {
-        await new ServerFeedFile({
-            feed_url: feedUrl, fetched_at: fetchedAt, referenced_feed: feedGuid, cached_file: `${hash}.rss`, sha256_hash: hash,
-        }).persistTo(db, env.RSS_CACHE_BUCKET)
-    }
-
-    test('returns the feed\'s files oldest first', async () => {
-        await seedFeed({guid: 'feed-a'})
-        await seedFeed({guid: 'feed-b'})
-        await seedFeedSource('feed-a', {feed_url: 'https://a/rss'})
-        await seedFeedSource('feed-b', {feed_url: 'https://b/rss'})
-        await insertFile('https://a/rss', 'feed-a', dateAt(3), 'h3')
-        await insertFile('https://a/rss', 'feed-a', dateAt(1), 'h1')
-        await insertFile('https://a/rss', 'feed-a', dateAt(2), 'h2')
-        await insertFile('https://b/rss', 'feed-b', dateAt(0), 'hb')
-
-        const files = await getFeedFilesForFeed(db, 'feed-a')
-        expect(files[0]).toBeInstanceOf(ServerFeedFile)
-        expect(files.map(file => file.sha256_hash)).toEqual(['h1', 'h2', 'h3'])
-        expect(files.map(file => file.fetched_at)).toEqual([new Date(dateAt(1)), new Date(dateAt(2)), new Date(dateAt(3))])
-    })
-
-    test('returns an empty list for a feed without files', async () => {
-        await seedFeed({guid: 'feed-a'})
-        expect(await getFeedFilesForFeed(db, 'feed-a')).toEqual([])
-    })
-})
-
 /******************************************************************************
  * getFeedMaxItemDate
  *****************************************************************************/
@@ -623,36 +592,6 @@ describe('getFeedItemFingerprintsByGuids', () => {
 /******************************************************************************
  * getFeedItemDateRange
  *****************************************************************************/
-
-describe('getFeedItemDateRange', () => {
-    test('returns null when the feed has no dated items', async () => {
-        await seedFeed({guid: 'feed-a'})
-        expect(await getFeedItemDateRange(db, 'feed-a')).toBeNull()
-
-        await seedFeedItem('feed-a', {date: null})
-        expect(await getFeedItemDateRange(db, 'feed-a')).toBeNull()
-    })
-
-    test('returns the earliest and latest item dates of the feed', async () => {
-        await seedFeed({guid: 'feed-a'})
-        await seedFeed({guid: 'feed-b'})
-        await seedFeedItem('feed-a', {date: dateAt(4)})
-        await seedFeedItem('feed-a', {date: dateAt(2)})
-        await seedFeedItem('feed-a', {date: dateAt(7)})
-        await seedFeedItem('feed-a', {date: null})
-        await seedFeedItem('feed-b', {date: dateAt(0)})
-        await seedFeedItem('feed-b', {date: dateAt(20)})
-
-        expect(await getFeedItemDateRange(db, 'feed-a')).toEqual({earliest: new Date(dateAt(2)), latest: new Date(dateAt(7))})
-    })
-
-    test('a single dated item is both ends of the range', async () => {
-        await seedFeed({guid: 'feed-a'})
-        await seedFeedItem('feed-a', {date: dateAt(3)})
-
-        expect(await getFeedItemDateRange(db, 'feed-a')).toEqual({earliest: new Date(dateAt(3)), latest: new Date(dateAt(3))})
-    })
-})
 
 /******************************************************************************
  * getBookmarkedFeedItems

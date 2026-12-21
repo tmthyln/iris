@@ -168,7 +168,7 @@ describe('feed actions', () => {
         expect(wrapper.find('.dropdown').classes()).not.toContain('is-active')
     })
 
-    it('plans archives once and then hides the menu entry', async () => {
+    it('starts a backfill, then offers to fill the gaps left', async () => {
         stubClient('planFeedArchives', ok(undefined, 202))
         const {wrapper, feed} = await mountSubscription({feed: makeFeed({has_archives: false})})
 
@@ -178,7 +178,7 @@ describe('feed actions', () => {
 
         expect(vi.mocked(client.planFeedArchives)).toHaveBeenCalledExactlyOnceWith(feed.guid)
         await wrapper.find('[title="Feed actions"]').trigger('click')
-        expect(wrapper.findAll('.dropdown-item').some(a => a.text().includes('Fetch Archives'))).toBe(false)
+        expect(wrapper.findAll('.dropdown-item').map(a => a.text()).join()).toContain('Fill Archive Gaps')
     })
 
     it('toggles notifications for the feed', async () => {

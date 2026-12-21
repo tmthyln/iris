@@ -3,7 +3,7 @@ import {afterEach, beforeEach, describe, expect, test, vi} from 'vitest'
 import {measureFeedCoverage} from './coverage'
 import {extendFileCoverage, getFeedCoverage} from './crud'
 import {app} from './endpoints'
-import {fetchArchiveSnapshot, refreshFeed} from './flows'
+import {refreshFeed} from './flows'
 import {ServerFeedFile} from './models'
 import {coversFrom} from './utils/covers-from'
 import {countRows, dateAt, mockFetch, resetStorage, seedFeed, seedFeedItem, seedFeedSource, testEnv} from './testing/fixtures'
@@ -65,7 +65,7 @@ describe('coversFrom', () => {
 describe('getFeedCoverage', () => {
     test('answers no coverage for a feed without measured files', async () => {
         await seedFile(3, null)
-        expect(await coverage()).toEqual({covers_from: null, covers_to: null, gaps: [], unmeasured_files: 1})
+        expect(await coverage()).toEqual({covers_from: null, covers_to: null, gaps: [], complete: false, unmeasured_files: 1})
     })
 
     test('answers the time no file covers', async () => {
@@ -80,6 +80,7 @@ describe('getFeedCoverage', () => {
             covers_from: dateAt(0),
             covers_to: dateAt(30),
             gaps: [{from: dateAt(8), to: dateAt(12)}, {from: dateAt(20), to: dateAt(25)}],
+            complete: false,
             unmeasured_files: 0,
         })
     })
@@ -112,7 +113,7 @@ describe('coverage recorded by ingest', () => {
         const {env: e} = testEnv()
         live(10, [9, 6])
         await refreshFeed('feed-a', e)
-        expect(await coverage()).toEqual({covers_from: dateAt(6), covers_to: dateAt(10), gaps: [], unmeasured_files: 0})
+        expect(await coverage()).toEqual({covers_from: dateAt(6), covers_to: dateAt(10), gaps: [], complete: false, unmeasured_files: 0})
 
         vi.unstubAllGlobals()
         live(12, [9, 6])
@@ -137,21 +138,21 @@ describe('coverage recorded by ingest', () => {
         expect(await countRows('feed_item')).toBe(2)
     })
 
-    test('an outage longer than the feed lists shows as a gap, which a snapshot closes', async () => {
-        const {env: e} = testEnv()
+    test('an outage longer than the feed lists shows as a gap, and starts a backfill', async () => {
+        const {env: e, queue} = testEnv()
+        const backfills = () => queue.tasks().filter(task => task.type === 'plan-feed-archives')
         live(10, [9, 6])
         await refreshFeed('feed-a', e)
         vi.unstubAllGlobals()
-        live(30, [29, 25])
+        live(12, [11, 9])
         await refreshFeed('feed-a', e)
-        expect((await coverage()).gaps).toEqual([{from: dateAt(10), to: dateAt(25)}])
+        expect(backfills()).toEqual([])
 
         vi.unstubAllGlobals()
-        const timestamp = parseInt(dateAt(26).replace(/\D/g, '').slice(0, 14))
-        const snapshotUrl = `https://web.archive.org/web/${timestamp}id_/${SOURCE_URL}`
-        mockFetch({[snapshotUrl]: new Response(rss([25, 15, 9]))})
-        await fetchArchiveSnapshot({type: 'fetch-archive-snapshot', feedSourceUrl: SOURCE_URL, feedGuid: 'feed-a', timestamp, snapshotUrl}, e)
-        expect((await coverage()).gaps).toEqual([])
+        live(30, [29, 25])
+        await refreshFeed('feed-a', e)
+        expect((await coverage()).gaps).toEqual([{from: dateAt(12), to: dateAt(25)}])
+        expect(backfills()).toEqual([{type: 'plan-feed-archives', feedGuid: 'feed-a'}])
     })
 })
 
@@ -193,7 +194,7 @@ describe('measureFeedCoverage', () => {
         expect(handedOn()).toEqual([{type: 'measure-feed-coverage', feedGuid: 'feed-a', before: dateAt(30)}])
         expect((await coverage()).unmeasured_files).toBe(30)
 
-        await measureFeedCoverage('feed-a', e, dateAt(30))
+        await measureFeedCoverage('feed-a', e, {before: dateAt(30)})
         expect(handedOn()).toHaveLength(1)
         expect((await coverage()).unmeasured_files).toBe(0)
     })

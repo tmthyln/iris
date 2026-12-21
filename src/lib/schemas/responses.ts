@@ -45,6 +45,8 @@ export const FeedCoverageSchema = z.strictObject({
     covers_from: isoDate.nullable(),
     covers_to: isoDate.nullable(),
     gaps: z.array(z.strictObject({from: isoDate, to: isoDate})),
+    /** Whether it starts at the feed's first post: its publisher's pages were read to the end. */
+    complete: z.boolean(),
     unmeasured_files: z.number(),
 })
 

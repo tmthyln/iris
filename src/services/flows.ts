@@ -1,11 +1,11 @@
-import {ServerFeed, ServerFeedFile, type ServerFeedItem, ServerFeedSource} from "./models";
+import {ServerFeed, ServerFeedFile, type ServerFeedItem} from "./models";
 import {
     createFeedFile,
     createFeedItem,
     createNotification,
     extendFileCoverage,
-    getFeedFilesForFeed,
-    getFeedItemDateRange,
+    getItemsStoredUnderOtherGuids,
+    getLastRefreshCoverage,
     getFeedItemFingerprintsByGuids,
     getFeedMaxItemDate,
     getUpdatableFeedSources,
@@ -15,15 +15,12 @@ import {
     type FeedItemFingerprint,
     unhashedColumns,
 } from "./crud";
-import {computeFeedItemContentHash, fetchRssFile, parseRssText, sha256Encode, type ChannelData, type ChannelItemData} from "./utils/files";
-import {fetchArchiveList, waybackSnapshotUrl, waybackSourceUrl} from "./utils/wayback";
+import {computeFeedItemContentHash, fetchRssFile, parseRssText, type ChannelData, type ChannelItemData} from "./utils/files";
 import {fanOutPushWithContext, loadPushFanOutContext, type PushFanOutContext, type PushNotificationPayload} from "./utils/push";
-import type {FetchArchiveSnapshotTask} from "./types";
-import {log, traced} from "./utils/log";
+import {log} from "./utils/log";
 import {clearSummaries, planSummaries} from "./summary";
-import {dispatchTasks} from "./tasks";
+import {dispatchTasks, enqueueTasks} from "./tasks";
 import {planEmbeddings} from "./embeddings";
-import {coversFrom} from "./utils/covers-from";
 
 export type FeedItemClassification = 'new' | 'updated' | 'skip'
 
@@ -152,8 +149,17 @@ export async function refreshFeed(feedGuid: string, env: Env, ctx?: ExecutionCon
         }, ({item}) => ({feedGuid, feedUrl: feedSource.feed_url, cachedFile: feedFile.cached_file, ...itemFields(item)}))
 
         // cache the feed file, unmeasured if it holds posts that aren't stored
+        const lastCovered = await getLastRefreshCoverage(db, feedGuid)
+        const missedSome = lastCovered && feedFile.covers_from && feedFile.covers_from > lastCovered
         if (failed > 0) feedFile.covers_from = null
         await feedFile.persistTo(db, cache_bucket)
+
+        // The feed lists nothing from before the last refresh: posts from
+        // in between, if any, have already dropped off it.
+        if (missedSome) {
+            log.info('A refresh found a gap in the feed; starting a backfill', {feedGuid, from: lastCovered, to: feedFile.covers_from})
+            await enqueueTasks(env.FEED_PROCESSING_QUEUE, [{type: 'plan-feed-archives', feedGuid}])
+        }
 
         await summarizeIngested(env, items, fingerprints)
         await embedIngested(env, classified.map(({item, content_hash}) => ({guid: item.guid, content_hash})), fingerprints)
@@ -255,223 +261,11 @@ function textValue(value: unknown) {
     return null
 }
 
-const ONE_DAY_MS = 24 * 60 * 60 * 1000
-const THIRTY_DAYS_MS = 30 * ONE_DAY_MS
-
-/**
- * How far apart snapshot fetches are queued. The Wayback Machine rate-limits,
- * and a feed can have hundreds of snapshots: fetched all at once, the failures
- * would use up their few retries while the rest keep it busy.
- */
-const SNAPSHOT_SPACING_SEC = 5
-
-/** The longest delay Cloudflare Queues accepts (12 hours). */
-const MAX_QUEUE_DELAY_SEC = 12 * 60 * 60
-
-export async function planFeedArchives(feedGuid: string, env: Env) {
-    const db = env.DB
-    const feed = await ServerFeed.get(db, feedGuid)
-    if (!feed) return
-
-    const feedSources = await feed.feedSources(db)
-
-    // if any archive sources exist, archives have already been planned
-    if (feedSources.some(s => s.kind !== 'live')) return
-
-    const liveSources = feedSources.filter(s => s.kind === 'live')
-    if (liveSources.length === 0) return
-
-    // compute average fetch interval from feed files
-    const feedFiles = await getFeedFilesForFeed(db, feedGuid)
-    let intervalMs: number
-
-    if (feedFiles.length > 1) {
-        const timestamps = feedFiles.map(f => f.fetched_at.getTime())
-        let totalGap = 0
-        for (let i = 1; i < timestamps.length; i++) {
-            totalGap += timestamps[i] - timestamps[i - 1]
-        }
-        intervalMs = totalGap / (timestamps.length - 1) / 2
-    } else {
-        const dateRange = await getFeedItemDateRange(db, feedGuid)
-        intervalMs = dateRange
-            ? (dateRange.latest.getTime() - dateRange.earliest.getTime()) / 2
-            : THIRTY_DAYS_MS
-    }
-
-    // clamp interval to [1 day, 30 days]
-    intervalMs = Math.max(ONE_DAY_MS, Math.min(THIRTY_DAYS_MS, intervalMs))
-
-    let delaySeconds = 0
-    for (const feedSource of liveSources) {
-        const snapshots = await fetchArchiveList(feedSource.feed_url)
-        if (snapshots.length === 0) continue
-
-        const selected = selectSnapshots(snapshots, intervalMs)
-
-        for (const snapshot of selected) {
-            const snapshotUrl = waybackSnapshotUrl(snapshot.timestamp, snapshot.original)
-            await env.FEED_PROCESSING_QUEUE.send(traced({
-                type: 'fetch-archive-snapshot',
-                feedSourceUrl: feedSource.feed_url,
-                feedGuid,
-                timestamp: snapshot.timestamp,
-                snapshotUrl,
-            } satisfies FetchArchiveSnapshotTask), {delaySeconds})
-            delaySeconds = Math.min(delaySeconds + SNAPSHOT_SPACING_SEC, MAX_QUEUE_DELAY_SEC)
-        }
-    }
-}
-
-interface Snapshot {
-    timestamp: number
-    original: string
-    digest: string
-}
-
-export function selectSnapshots(snapshots: Snapshot[], intervalMs: number): Snapshot[] {
-    if (snapshots.length === 0) return []
-    if (snapshots.length === 1) return [...snapshots]
-
-    const selected = new Set<number>()
-
-    // always include first and last
-    selected.add(0)
-    selected.add(snapshots.length - 1)
-
-    // walk through and select at interval spacing
-    let lastSelectedIdx = 0
-    for (let i = 1; i < snapshots.length; i++) {
-        const lastTs = waybackTimestampToMs(snapshots[lastSelectedIdx].timestamp)
-        const currentTs = waybackTimestampToMs(snapshots[i].timestamp)
-
-        if (currentTs - lastTs >= intervalMs) {
-            selected.add(i)
-            lastSelectedIdx = i
-        }
-    }
-
-    // gap handling: if gap between consecutive snapshots exceeds interval,
-    // include both sides of the gap
-    for (let i = 1; i < snapshots.length; i++) {
-        const prevTs = waybackTimestampToMs(snapshots[i - 1].timestamp)
-        const currTs = waybackTimestampToMs(snapshots[i].timestamp)
-
-        if (currTs - prevTs > intervalMs) {
-            selected.add(i - 1)
-            selected.add(i)
-        }
-    }
-
-    return [...selected].sort((a, b) => a - b).map(i => snapshots[i])
-}
-
-/** Convert a wayback timestamp (YYYYMMDDHHMMSS) to ms-epoch */
-export function waybackTimestampToMs(timestamp: number): number {
-    const s = String(timestamp)
-    const year = s.slice(0, 4)
-    const month = s.slice(4, 6)
-    const day = s.slice(6, 8)
-    const hour = s.slice(8, 10) || '00'
-    const min = s.slice(10, 12) || '00'
-    const sec = s.slice(12, 14) || '00'
-    return new Date(`${year}-${month}-${day}T${hour}:${min}:${sec}Z`).getTime()
-}
-
-/**
- * Whether asking again later could succeed: a timeout, rate limiting (the
- * Wayback Machine's answer to too many requests) or a server error.
- */
-function isTransientStatus(status: number) {
-    return status === 408 || status === 425 || status === 429 || status >= 500
-}
-
-/**
- * Fetch one archived copy of a feed and store the items not stored yet.
- * Throws on a failure that may pass (network, rate limiting, server errors,
- * items D1 didn't store), so the queue delivers the task again. Only a snapshot
- * that can never be read (missing, or not RSS) is given up on.
- */
-export async function fetchArchiveSnapshot(task: FetchArchiveSnapshotTask, env: Env) {
-    const db = env.DB
-    const cache_bucket = env.RSS_CACHE_BUCKET
-
-    const feed = await ServerFeed.get(db, task.feedGuid)
-    if (!feed) return
-
-    // fetch snapshot content
-    let response: Response
-    try {
-        response = await fetch(task.snapshotUrl)
-    } catch (err) {
-        log.warn('Failed to fetch archive snapshot', {snapshotUrl: task.snapshotUrl, error: err})
-        throw err
-    }
-
-    if (!response.ok) {
-        log.warn('Archive snapshot returned an error status', {snapshotUrl: task.snapshotUrl, status: response.status})
-        if (isTransientStatus(response.status)) throw new Error(`Archive snapshot answered ${response.status}`)
-        return
-    }
-
-    const content = await response.text()
-
-    // check if content is parseable RSS
-    let parsed
-    try {
-        parsed = parseRssText(content)
-    } catch {
-        log.warn('Archive snapshot is not valid RSS', {snapshotUrl: task.snapshotUrl})
-        return
-    }
-
-    const capturedAt = new Date(waybackTimestampToMs(task.timestamp))
-
-    // check for duplicate content
-    const contentHash = await sha256Encode(content)
-    const existingFile = await ServerFeedFile.getByContentHash(db, contentHash)
-    if (existingFile) {
-        if (existingFile.referenced_feed === task.feedGuid) await extendFileCoverage(db, existingFile, capturedAt)
-        return
-    }
-
-    // The feed's snapshots are files of one source, created with the first.
-    const now = new Date()
-    const sourceUrl = waybackSourceUrl(task.feedSourceUrl)
-    const source = await ServerFeedSource.get(db, sourceUrl) ?? new ServerFeedSource({
-        feed_url: sourceUrl,
-        referenced_feed: task.feedGuid,
-        actively_updating: false,
-        last_updated: now,
-        last_fetched: now,
-        kind: 'wayback',
-        primary_source: false,
-    })
-    source.last_fetched = now
-    await source.persistTo(db)
-
-    // The feed file, recorded once every item is stored: a recorded file is
-    // skipped from then on, by a redelivered task too.
-    const filename = `cached-file-${await sha256Encode(task.snapshotUrl)}-${task.timestamp}.rss`
-    const feedFile = new ServerFeedFile({
-        feed_url: sourceUrl,
-        request_url: task.snapshotUrl,
-        fetched_at: now,
-        referenced_feed: task.feedGuid,
-        cached_file: filename,
-        sha256_hash: contentHash,
-        covers_from: coversFrom(parsed.items, capturedAt),
-        covers_to: capturedAt,
-    }, content)
-
-    await storeMissingItems(env, feed, parsed.items, {feedUrl: task.snapshotUrl, cachedFile: filename})
-    await feedFile.persistTo(db, cache_bucket)
-}
-
 /**
  * Store the items of an old copy of a feed that aren't stored yet. Stored ones
  * stay as they are (and so does their search row, which an old copy's would
- * otherwise overwrite). ON CONFLICT still covers a concurrent insert. Throws
+ * otherwise overwrite), also under another GUID. ON CONFLICT still covers a
+ * concurrent insert. Throws
  * when a write failed: no refresh sees these items again to heal it.
  */
 export async function storeMissingItems(
@@ -479,7 +273,9 @@ export async function storeMissingItems(
 ) {
     const db = env.DB
     const known = await getFeedItemFingerprintsByGuids(db, feed.guid, items.map(i => i.guid))
-    const added = items.filter(item => !known.has(item.guid))
+    const unknown = items.filter(item => !known.has(item.guid))
+    const renamed = await getItemsStoredUnderOtherGuids(db, feed.guid, unknown)
+    const added = unknown.filter(item => !renamed.has(item.guid))
     if (added.length === 0) return
 
     const failed = await persistItems(added, async item => {

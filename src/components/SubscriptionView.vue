@@ -277,9 +277,9 @@ useIntersectionObserver(loadMoreSentinel, ([entry]) => {
                   <span class="material-symbols-outlined mr-2" style="vertical-align: middle; font-size: 1.2em;">refresh</span>
                   Refresh Feed
                 </a>
-                <a v-if="!feed?.has_archives" class="dropdown-item" @click="handleFetchArchives">
+                <a class="dropdown-item" @click="handleFetchArchives">
                   <span class="material-symbols-outlined mr-2" style="vertical-align: middle; font-size: 1.2em;">archive</span>
-                  Fetch Archives
+                  {{ feed?.has_archives ? 'Fill Archive Gaps' : 'Fetch Archives' }}
                 </a>
               </div>
             </div>

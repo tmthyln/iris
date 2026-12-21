@@ -85,39 +85,23 @@ describe('queue', () => {
         expect(msg.retry).not.toHaveBeenCalled()
     })
 
-    test('plan-feed-archives enqueues archive snapshot tasks', async () => {
+    test('plan-feed-archives starts at the publisher\'s older pages', async () => {
         await seedFeed({guid: 'feed-a'})
         await seedFeedSource('feed-a', {feed_url: SOURCE_URL})
-        mockFetch(request => request.url.startsWith(CDX_URL_PREFIX)
-            ? new Response(JSON.stringify([
-                ['timestamp', 'original', 'digest'],
-                ['20240101000000', SOURCE_URL, 'AAA'],
-            ]))
-            : undefined)
+        mockFetch({[SOURCE_URL]: new Response(RSS)})
         const {env: testenv, queue} = testEnv()
         const msg = message({type: 'plan-feed-archives', feedGuid: 'feed-a'})
 
         await worker.queue(batch([msg]), testenv, createExecutionContext())
 
-        expect(queue.tasks()).toEqual([{
-            type: 'fetch-archive-snapshot',
-            feedSourceUrl: SOURCE_URL,
-            feedGuid: 'feed-a',
-            timestamp: 20240101000000,
-            snapshotUrl: SNAPSHOT_URL,
-        }])
+        expect(queue.tasks()).toEqual([expect.objectContaining({type: 'fetch-feed-page', feedSourceUrl: SOURCE_URL, feedGuid: 'feed-a', page: 2})])
         expect(msg.ack).toHaveBeenCalledTimes(1)
     })
 
     test('runs a task under the ids of the request that enqueued it, and passes them on', async () => {
         await seedFeed({guid: 'feed-a'})
         await seedFeedSource('feed-a', {feed_url: SOURCE_URL})
-        mockFetch(request => request.url.startsWith(CDX_URL_PREFIX)
-            ? new Response(JSON.stringify([
-                ['timestamp', 'original', 'digest'],
-                ['20240101000000', SOURCE_URL, 'AAA'],
-            ]))
-            : undefined)
+        mockFetch({[SOURCE_URL]: new Response(RSS)})
         const info = vi.spyOn(console, 'log').mockImplementation(() => {})
         const {env: testenv, queue} = testEnv()
         const trace = {requestId: 'req-1', sessionId: 'sess-1'}
@@ -153,24 +137,19 @@ describe('queue', () => {
         expect(msg.retry).toHaveBeenCalledWith({delaySeconds: 60})
     })
 
-    test('fetch-archive-snapshot stores the snapshot as an archive feed file', async () => {
+    test('fill-feed-gap stores a snapshot as a file of the wayback source', async () => {
         await seedFeed({guid: 'feed-a'})
-        mockFetch({[SNAPSHOT_URL]: new Response(RSS)})
-        const {env: testenv} = testEnv()
-        const msg = message({
-            type: 'fetch-archive-snapshot',
-            feedSourceUrl: SOURCE_URL,
-            feedGuid: 'feed-a',
-            timestamp: 20240101000000,
-            snapshotUrl: SNAPSHOT_URL,
-        })
+        mockFetch(request => request.url === SNAPSHOT_URL ? new Response(RSS)
+            : request.url.startsWith(CDX_URL_PREFIX) ? new Response(JSON.stringify([['timestamp', 'original', 'digest'], ['20240101000000', SOURCE_URL, 'AAA']]))
+            : undefined)
+        const {env: testenv, queue} = testEnv()
 
-        await worker.queue(batch([msg]), testenv, createExecutionContext())
+        await worker.queue(batch([message({type: 'fill-feed-gap', feedGuid: 'feed-a', feedSourceUrl: SOURCE_URL})]), testenv, createExecutionContext())
+        await worker.queue(batch([message(queue.tasks()[0])]), testenv, createExecutionContext())
 
         const file = await db.prepare('SELECT request_url, kind FROM feed_file JOIN feed_source USING (feed_url)').first<{request_url: string, kind: string}>()
         expect(file).toEqual({request_url: SNAPSHOT_URL, kind: 'wayback'})
         expect(await countRows('feed_item')).toBe(2)
-        expect(msg.ack).toHaveBeenCalledTimes(1)
     })
 
     test('acknowledges messages with an unknown task type', async () => {

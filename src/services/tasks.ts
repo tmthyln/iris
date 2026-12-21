@@ -1,6 +1,7 @@
+import {fetchFeedPage, fillFeedGap, planFeedArchives} from './backfill'
 import {measureFeedCoverage} from './coverage'
 import {embedFeedItem} from './embeddings'
-import {fetchArchiveSnapshot, planFeedArchives, refreshFeed} from './flows'
+import {refreshFeed} from './flows'
 import {summarizeFeedItem} from './summary'
 import type {FeedProcessingTask} from './types'
 import {log, traced} from './utils/log'
@@ -23,13 +24,16 @@ export async function runTask(task: FeedProcessingTask, env: Env, ctx?: Executio
             await refreshFeed(task.feedGuid, env, ctx)
             return
         case 'plan-feed-archives':
-            await planFeedArchives(task.feedGuid, env)
+            await planFeedArchives(task.feedGuid, env, task.measured)
             return
-        case 'fetch-archive-snapshot':
-            await fetchArchiveSnapshot(task, env)
+        case 'fetch-feed-page':
+            await fetchFeedPage(task, env)
+            return
+        case 'fill-feed-gap':
+            await fillFeedGap(task, env)
             return
         case 'measure-feed-coverage':
-            await measureFeedCoverage(task.feedGuid, env, task.before)
+            await measureFeedCoverage(task.feedGuid, env, task)
             return
         case 'summarize-feed-item':
             await summarizeFeedItem(task.feedItemGuid, env)

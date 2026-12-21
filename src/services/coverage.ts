@@ -39,7 +39,7 @@ const MAX_STALLS = 3
  * stored (an ingest that failed after recording the file) are stored first,
  * without a notification.
  */
-export async function measureFeedCoverage(feedGuid: string, env: Env, before?: string) {
+export async function measureFeedCoverage(feedGuid: string, env: Env, {before, thenBackfill}: {before?: string, thenBackfill?: boolean} = {}) {
     const db = env.DB
     const feed = await ServerFeed.get(db, feedGuid)
     if (!feed) return
@@ -51,7 +51,10 @@ export async function measureFeedCoverage(feedGuid: string, env: Env, before?: s
     for (let read = 0; read < MEASURE_BATCH; read++) {
         const file = (stalls < MAX_STALLS && frontier ? await nextUnmeasuredFile(db, feedGuid, {touching: frontier}) : null)
             ?? await nextUnmeasuredFile(db, feedGuid, {before: frontier})
-        if (!file?.covers_to) return
+        if (!file?.covers_to) {
+            if (thenBackfill) await dispatchTasks(env, [{type: 'plan-feed-archives', feedGuid, measured: true}])
+            return
+        }
 
         const text = await file.text(env.RSS_CACHE_BUCKET)
         const items = text ? parseItems(text, file.cached_file) : []
@@ -67,7 +70,7 @@ export async function measureFeedCoverage(feedGuid: string, env: Env, before?: s
         }
     }
 
-    await dispatchTasks(env, [{type: 'measure-feed-coverage', feedGuid, before: frontier?.toISOString()}])
+    await dispatchTasks(env, [{type: 'measure-feed-coverage', feedGuid, before: frontier?.toISOString(), ...thenBackfill && {thenBackfill}}])
 }
 
 /** The items of a cached file; none when it isn't a feed (a bot challenge the source answered with). */

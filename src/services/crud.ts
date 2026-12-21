@@ -1,5 +1,5 @@
 import type {D1Database} from "@cloudflare/workers-types";
-import {type RawFeed, type RawFeedFile, type RawFeedItem, type RawFeedSource, type RawTranscript, ServerFeed, ServerFeedFile, ServerFeedItem, ServerFeedSource, ServerNotification, ServerPushSubscription, ServerTranscript, type RawNotification, type RawPushSubscription, type NotificationType, type ClientNotification, type TranscriptStatus} from "./models";
+import {type FeedSourceKind, type RawFeed, type RawFeedFile, type RawFeedItem, type RawFeedSource, type RawTranscript, ServerFeed, ServerFeedFile, ServerFeedItem, ServerFeedSource, ServerNotification, ServerPushSubscription, ServerTranscript, type RawNotification, type RawPushSubscription, type NotificationType, type ClientNotification, type TranscriptStatus} from "./models";
 import {type ChannelData, type ChannelItemData, computeFeedItemContentHash, sha256Encode} from "./utils/files";
 import {type FetchSuccessFileResult} from "./types";
 import {log} from "./utils/log";
@@ -223,19 +223,6 @@ export async function getFeedItemsForFeed(db: D1Database, feedGuid: string, opti
     }, sortOrder, options)
 }
 
-export async function getFeedFilesForFeed(db: D1Database, feedGuid: string) {
-    const { results } = await db
-        .prepare(`
-            SELECT * FROM feed_file
-            WHERE referenced_feed = ?
-            ORDER BY fetched_at ASC
-        `)
-        .bind(feedGuid)
-        .all<RawFeedFile>()
-
-    return results.map(item => new ServerFeedFile(item))
-}
-
 /**
  * Note that a file's content was still what its source answered at `at`: it
  * covers the time up to then too. Not for a file that covers nothing.
@@ -295,7 +282,7 @@ export async function nextUnmeasuredFile(
  */
 export async function getFeedCoverage(db: D1Database, feedGuid: string): Promise<ClientFeedCoverage> {
     const measured = 'FROM feed_file WHERE referenced_feed = ? AND covers_from < covers_to'
-    const [bounds, gaps, unmeasured] = await db.batch<Record<string, unknown>>([
+    const [bounds, gaps, unmeasured, pages] = await db.batch<Record<string, unknown>>([
         db.prepare(`SELECT MIN(covers_from) AS covers_from, MAX(covers_to) AS covers_to ${measured}`).bind(feedGuid),
         db.prepare(`
             SELECT covered_to AS gap_from, covers_from AS gap_to
@@ -308,6 +295,7 @@ export async function getFeedCoverage(db: D1Database, feedGuid: string): Promise
             WHERE covers_from > covered_to
             ORDER BY covers_from`).bind(feedGuid),
         db.prepare('SELECT COUNT(*) AS count FROM feed_file WHERE referenced_feed = ? AND covers_from IS NULL').bind(feedGuid),
+        db.prepare("SELECT COUNT(*) AS count FROM feed_source WHERE referenced_feed = ? AND kind = 'pages' AND exhausted_at IS NOT NULL").bind(feedGuid),
     ])
     const {covers_from, covers_to} = bounds.results[0] as {covers_from: string | null, covers_to: string | null}
 
@@ -315,8 +303,82 @@ export async function getFeedCoverage(db: D1Database, feedGuid: string): Promise
         covers_from,
         covers_to,
         gaps: (gaps.results as {gap_from: string, gap_to: string}[]).map(({gap_from, gap_to}) => ({from: gap_from, to: gap_to})),
+        complete: (pages.results[0] as {count: number}).count > 0,
         unmeasured_files: (unmeasured.results[0] as {count: number}).count,
     }
+}
+
+/** When the feed was last known whole by a refresh: the end of what its latest live file covers. */
+export async function getLastRefreshCoverage(db: D1Database, feedGuid: string) {
+    const row = await db
+        .prepare(`
+            SELECT covers_to FROM feed_file
+            WHERE referenced_feed = ? AND request_url IS NULL
+            ORDER BY fetched_at DESC LIMIT 1`)
+        .bind(feedGuid)
+        .first<{covers_to: string | null}>()
+    return row?.covers_to ? new Date(row.covers_to) : null
+}
+
+/** Create the source older copies of a feed are filed under, or note that it was read again. */
+export async function ensureFeedSource(db: D1Database, feedGuid: string, url: string, kind: FeedSourceKind) {
+    const now = new Date()
+    const source = await ServerFeedSource.get(db, url) ?? new ServerFeedSource({
+        feed_url: url,
+        referenced_feed: feedGuid,
+        actively_updating: false,
+        last_updated: now,
+        last_fetched: now,
+        kind,
+        primary_source: false,
+    })
+    source.last_fetched = now
+    await source.persistTo(db)
+}
+
+/** Note that a backfill read this source to its end. */
+export async function markFeedSourceExhausted(db: D1Database, url: string) {
+    await db
+        .prepare('UPDATE feed_source SET exhausted_at = ? WHERE feed_url = ?')
+        .bind(new Date().toISOString(), url)
+        .run()
+}
+
+/** What has been requested of a source so far (its files' `request_url`). */
+export async function getRequestedUrls(db: D1Database, sourceUrl: string) {
+    const {results} = await db
+        .prepare('SELECT request_url FROM feed_file WHERE feed_url = ? AND request_url IS NOT NULL')
+        .bind(sourceUrl)
+        .all<{request_url: string}>()
+    return new Set(results.map(({request_url}) => request_url))
+}
+
+/**
+ * Which of `items` the feed holds under another GUID: publishers change how
+ * they make GUIDs, or fill in a blank one later, and an old copy of the feed
+ * then lists a known post as if it were another. The same post has the same
+ * title and link, but for http and https; the link alone may be the feed's
+ * own on every item. Answers the GUIDs as the items have them.
+ */
+export async function getItemsStoredUnderOtherGuids(
+    db: D1Database, feedGuid: string, items: readonly Pick<ChannelItemData, 'guid' | 'link' | 'title'>[],
+) {
+    const bare = (link: string) => link.replace(/^https?:/, '')
+    const links = [...new Set(items.filter(({link}) => link).flatMap(({link}) => [`http:${bare(link)}`, `https:${bare(link)}`]))]
+    const stored = new Set<string>()
+
+    // D1 allows at most 100 bound parameters per statement; one is source_feed.
+    const CHUNK = 99
+    for (let i = 0; i < links.length; i += CHUNK) {
+        const chunk = links.slice(i, i + CHUNK)
+        // `+source_feed` keeps the planner on the link index
+        const {results} = await db
+            .prepare(`SELECT link, title FROM feed_item WHERE +source_feed = ? AND link IN (${chunk.map(() => '?').join(',')})`)
+            .bind(feedGuid, ...chunk)
+            .all<{link: string, title: string}>()
+        for (const {link, title} of results) stored.add(`${bare(link)} ${title}`)
+    }
+    return new Set(items.filter(({link, title}) => link && stored.has(`${bare(link)} ${title}`)).map(({guid}) => guid))
 }
 
 export interface FeedItemFingerprint {
@@ -473,24 +535,6 @@ export async function getFeedItemFingerprintsByGuids(
         }
     }
     return fingerprints
-}
-
-export async function getFeedItemDateRange(db: D1Database, feedGuid: string) {
-    const result = await db
-        .prepare(`
-            SELECT MIN(date) AS earliest, MAX(date) AS latest
-            FROM feed_item
-            WHERE source_feed = ? AND date IS NOT NULL
-        `)
-        .bind(feedGuid)
-        .first<{ earliest: string | null, latest: string | null }>()
-
-    if (!result?.earliest || !result?.latest) return null
-
-    return {
-        earliest: new Date(result.earliest),
-        latest: new Date(result.latest),
-    }
 }
 
 /** Bookmarked items of every feed, finished or not, newest first. */
