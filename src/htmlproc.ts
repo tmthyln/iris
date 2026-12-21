@@ -1,5 +1,6 @@
 import DOMPurify from "dompurify";
 import {type MaybeRefOrGetter, ref, toValue, watchEffect} from "vue";
+import {isTrackingPixel} from "./lib/trackers.ts";
 
 // Cross-origin embeds (video players, mostly) need scripts and their own origin to work. In a
 // sandbox they can't navigate the app, and across origins they can't reach it.
@@ -29,10 +30,15 @@ DOMPurify.addHook('afterSanitizeAttributes', node => {
         }
         return
     }
+    if (node.tagName === 'IMG' && loadsTrackingPixel(node)) {
+        node.remove()
+        return
+    }
+    stripTrackerBackgrounds(node)
     if (node.tagName !== 'IFRAME') return
 
     const src = parseUrl(node.getAttribute('src') ?? '', location.href)
-    if (src?.protocol !== 'https:' || src.origin === location.origin) {
+    if (src?.protocol !== 'https:' || src.origin === location.origin || isInvisibleOrTracker(node, src.href)) {
         node.remove()
         return
     }
@@ -40,6 +46,41 @@ DOMPurify.addHook('afterSanitizeAttributes', node => {
     node.setAttribute('sandbox', EMBED_SANDBOX)
     node.setAttribute('loading', 'lazy')
 })
+
+/** Whether `url`, loaded by this element, is a tracking pixel by its address or the element's size. */
+function isInvisibleOrTracker(node: Element, url: string | null) {
+    return isTrackingPixel({
+        src: url,
+        width: node.getAttribute('width'),
+        height: node.getAttribute('height'),
+        style: node.getAttribute('style'),
+    })
+}
+
+/** Whether any address the browser might load for an <img> is a tracking pixel: `src`, `srcset`, or a <picture>'s sources. */
+function loadsTrackingPixel(img: Element) {
+    const sources = img.parentElement?.tagName === 'PICTURE' ? img.parentElement.querySelectorAll('source') : []
+    return [
+        img.getAttribute('src'),
+        ...[img, ...sources].flatMap(element => srcsetUrls(element.getAttribute('srcset') ?? '')),
+    ].some(url => isInvisibleOrTracker(img, url))
+}
+
+/** A srcset's URLs. A URL may contain commas (Substack's do), but not end in one. */
+function srcsetUrls(srcset: string) {
+    return [...srcset.matchAll(/([^\s,]\S*[^\s,]|[^\s,])(?:\s[^,]*)?(?:,|$)/g)].map(match => match[1])
+}
+
+/** Newsletters also track opens with a background image or a video's poster; the element itself stays. */
+function stripTrackerBackgrounds(node: Element) {
+    for (const name of ['background', 'poster']) {
+        if (isTrackingPixel({src: node.getAttribute(name)})) node.removeAttribute(name)
+    }
+    const style = node.getAttribute('style')
+    if (!style || !/url\(/i.test(style)) return
+    node.setAttribute('style', style.replace(/url\(\s*["']?([^"')]*)["']?\s*\)/gi, (css, url: string) =>
+        isInvisibleOrTracker(node, url) ? 'none' : css))
+}
 
 // Everything a feed supplies as HTML goes through this on its way to v-html: any feed can publish
 // markup, and a script running here would have the whole API of the logged-in session.
@@ -106,7 +147,8 @@ export function prefetchImagesFromHtml(...htmlSources: (string | null | undefine
     const seen = new Set<string>()
     for (const html of htmlSources) {
         if (!html) continue
-        const doc = parser.parseFromString(html, 'text/html')
+        // Sanitized, so only what the item page would show is fetched: no tracking pixels.
+        const doc = parser.parseFromString(sanitizeHTML(html), 'text/html')
         for (const img of doc.querySelectorAll('img[src]')) {
             const src = img.getAttribute('src')
             if (!src || seen.has(src)) continue

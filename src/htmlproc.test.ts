@@ -69,6 +69,55 @@ describe('sanitizeHTML', () => {
         expect(parse('<video autoplay controls></video>').querySelector('video')?.hasAttribute('autoplay')).toBe(false)
     })
 
+    describe('tracking pixels', () => {
+        const pixel = 'https://medium.com/_/stat?event=post.clientViewed'
+
+        it('removes them, keeping the pictures around them', () => {
+            const body = parse(`<p>Text<img src="${pixel}" width="1" height="1" alt=""></p>
+                <img src="https://example.com/open.gif" style="display:none">
+                <img src="${pixel}">
+                <img id="picture" src="https://example.com/a.png" width="600">
+                <img id="emoji" src="https://s.w.org/e.png" style="height: 1em; max-height: 1em;">`)
+            expect([...body.querySelectorAll('img')].map(img => img.id)).toEqual(['picture', 'emoji'])
+            expect(body.querySelector('p')?.textContent).toBe('Text')
+        })
+
+        it.each([
+            ['a srcset alone', `<img srcset="${pixel} 1x, https://example.com/a.png 2x">`],
+            ['a later srcset candidate', `<img src="https://example.com/a.png" srcset="https://example.com/a.png 1x,${pixel} 2x">`],
+            ['a tiny image with a srcset alone', '<img width="1" srcset="https://example.com/a.png">'],
+            ['a <picture> source', `<picture><source srcset="${pixel}"><img src="https://example.com/a.png"></picture>`],
+            ['<noscript>', `<noscript><img src="${pixel}"></noscript>`],
+        ])('removes one in %s', (_name, raw) => {
+            expect(parse(raw).querySelector('img')).toBeNull()
+        })
+
+        it('keeps a responsive picture whose URLs contain commas', () => {
+            const srcset = 'https://substackcdn.com/image/fetch/w_424,c_limit/a.png 424w, https://substackcdn.com/image/fetch/w_848,c_limit/a.png 848w'
+            const body = parse(`<picture><source srcset="${srcset}"><img src="https://example.com/a.png" srcset="${srcset}"></picture>`)
+            expect(body.querySelector('img')?.getAttribute('srcset')).toBe(srcset)
+        })
+
+        it('strips tracker backgrounds and posters, keeping the element and its other styles', () => {
+            const body = parse(`<div style="color: red; background: url('${pixel}')">a</div>
+                <table background="${pixel}"><tbody><tr><td>b</td></tr></tbody></table>
+                <video poster="${pixel}" controls></video>
+                <p style="background-image: url(https://example.com/a.png)">c</p>`)
+            expect(body.innerHTML).not.toContain('medium.com')
+            expect(body.querySelector('div')?.getAttribute('style')).toContain('color: red')
+            expect(body.querySelector('table')?.textContent).toBe('b')
+            expect(body.querySelector('video')).not.toBeNull()
+            expect(body.querySelector('p')?.getAttribute('style')).toContain('https://example.com/a.png')
+        })
+
+        it.each([
+            '<iframe src="https://example.org/" width="1" height="1"></iframe>',
+            '<iframe src="https://www.googletagmanager.com/ns.html?id=1" style="display:none;visibility:hidden"></iframe>',
+        ])('removes an invisible iframe: %s', raw => {
+            expect(parse(raw).querySelector('iframe')).toBeNull()
+        })
+    })
+
     describe('embeds', () => {
         it('keeps a cross-origin https iframe, sandboxed', () => {
             const iframe = parse('<iframe src="https://www.youtube.com/embed/x" width="560" allowfullscreen></iframe>').querySelector('iframe')!
@@ -184,5 +233,15 @@ describe('prefetchImagesFromHtml', () => {
         })
         prefetchImagesFromHtml('<img><img src="">')
         expect(fetched).toEqual([])
+    })
+
+    it('skips tracking pixels', () => {
+        const fetched: string[] = []
+        vi.stubGlobal('Image', class {
+            set src(value: string) { fetched.push(value) }
+        })
+        prefetchImagesFromHtml(
+            '<img src="https://a/1.png"><img src="https://medium.com/_/stat?event=x"><img src="https://a/open.gif" width="1" height="1">')
+        expect(fetched).toEqual(['https://a/1.png'])
     })
 })
