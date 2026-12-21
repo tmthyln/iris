@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import FeedSources from "./FeedSources.vue";
 import ItemPreview from "./ItemPreview.vue";
 import {useFeedStore} from "../stores/feeds.ts";
 import {computed, nextTick, ref, watch} from "vue";
@@ -118,10 +119,9 @@ async function handleRefreshFeed() {
     menuOpen.value = false
 }
 
-async function handleFetchArchives() {
-    menuLoading.value = true
-    await feedStore.planFeedArchives(props.guid)
-    menuLoading.value = false
+const sourcesOpen = ref(false)
+function showSources() {
+    sourcesOpen.value = true
     menuOpen.value = false
 }
 
@@ -277,9 +277,9 @@ useIntersectionObserver(loadMoreSentinel, ([entry]) => {
                   <span class="material-symbols-outlined mr-2" style="vertical-align: middle; font-size: 1.2em;">refresh</span>
                   Refresh Feed
                 </a>
-                <a class="dropdown-item" @click="handleFetchArchives">
-                  <span class="material-symbols-outlined mr-2" style="vertical-align: middle; font-size: 1.2em;">archive</span>
-                  {{ feed?.has_archives ? 'Fill Archive Gaps' : 'Fetch Archives' }}
+                <a class="dropdown-item" @click="showSources">
+                  <span class="material-symbols-outlined mr-2" style="vertical-align: middle; font-size: 1.2em;">history</span>
+                  Sources and History…
                 </a>
               </div>
             </div>
@@ -303,6 +303,8 @@ useIntersectionObserver(loadMoreSentinel, ([entry]) => {
           <span v-if="isFetching" class="has-text-grey">Loading...</span>
         </div>
       </section>
+
+      <FeedSources :open="sourcesOpen" :feed="feed" @close="sourcesOpen = false" />
     </template>
     <h1 v-else class="title is-1">
       Loading subscription...

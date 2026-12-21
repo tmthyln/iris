@@ -3,7 +3,7 @@ import type {ClientRequestOptions, ClientResponse} from 'hono/client'
 import type {SuccessStatusCode} from 'hono/utils/http-status'
 import type {AppType} from './services/endpoints'
 import {REAUTH_PARAM, sessionExpired} from './session.ts'
-import type {ApiResult, ClientLogEvent, FeedItemUpdate, FeedUpdate, StreamInput, StreamPatch} from './types.ts'
+import type {AddressPatch, ApiResult, ClientLogEvent, FeedItemUpdate, FeedUpdate, StreamInput, StreamPatch} from './types.ts'
 
 const TIMEOUT_MS = 10000
 
@@ -221,6 +221,27 @@ const client = {
     },
     modifyFeed(feedGuid: string, updateData: FeedUpdate) {
         return request(o => rpc.api.feed[':guid'].$patch({param: {guid: param(feedGuid)}, json: updateData}, o), {parse: 'none'})
+    },
+    /** How complete the feed's history is. */
+    getFeedCoverage(feedGuid: string) {
+        return request(o => rpc.api.feed[':guid'].coverage.$get({param: {guid: param(feedGuid)}}, o))
+    },
+    async getFeedAddresses(feedGuid: string) {
+        return unwrapItems(await request(o => rpc.api.feed[':guid'].address.$get({param: {guid: param(feedGuid)}}, o)))
+    },
+    /** What is at a URL (now, and in the Wayback Machine), before adding it to a feed. */
+    lookUpFeedAddress(feedGuid: string, url: string) {
+        // Asks the site and the Wayback Machine, which can be slow.
+        return request(o => rpc.api.feed[':guid'].address.lookup.$post({param: {guid: param(feedGuid)}, json: {url}}, o), {timeoutMs: 90000})
+    },
+    async addFeedAddress(feedGuid: string, url: string, active: boolean) {
+        return unwrapItems(await request(o => rpc.api.feed[':guid'].address.$post({param: {guid: param(feedGuid)}, json: {url, active}}, o)))
+    },
+    async updateFeedAddress(feedGuid: string, url: string, patch: AddressPatch) {
+        return unwrapItems(await request(o => rpc.api.feed[':guid'].address[':url'].$patch({param: {guid: param(feedGuid), url: param(url)}, json: patch}, o)))
+    },
+    async removeFeedAddress(feedGuid: string, url: string) {
+        return unwrapItems(await request(o => rpc.api.feed[':guid'].address[':url'].$delete({param: {guid: param(feedGuid), url: param(url)}}, o)))
     },
     async getFeedFeedItems(feedGuid: string, {includeFinished, sortOrder, limit, cursor}: GetFeedFeedItemsOptions = {}) {
         return asPage(await request(o => rpc.api.feed[':guid'].feeditem.$get({

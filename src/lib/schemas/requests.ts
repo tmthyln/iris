@@ -75,6 +75,25 @@ export const FeedCreateSchema = z.object({
     url: z.string({error: 'url is required'}).trim().min(1, 'url is required').max(2048, 'url is too long'),
 })
 
+const ADDRESS_ERROR = 'url must be a web address'
+
+/** A web address as someone types it: https:// when it names no scheme. */
+const webAddress = z.string({error: 'url is required'}).trim().min(1, 'url is required').max(2048, 'url is too long')
+    .transform(raw => /^[a-z][a-z\d+.-]*:\/\//i.test(raw) ? raw : `https://${raw}`)
+    .refine(url => ['http:', 'https:'].includes(URL.parse(url)?.protocol ?? ''), ADDRESS_ERROR)
+
+export const AddressLookupRequestSchema = z.object({url: webAddress})
+
+export const AddressCreateSchema = z.object({
+    url: webAddress,
+    active: z.boolean({error: 'active must be true or false'}),
+})
+
+export const AddressPatchSchema = z.strictObject({
+    active: z.boolean({error: 'active must be true or false'}).optional(),
+    primary: z.literal(true, {error: 'primary can only be set to true'}).optional(),
+})
+
 export const FeedPatchSchema = z.strictObject({
     categories: z.array(
         z.string({error: CATEGORIES_ERROR})

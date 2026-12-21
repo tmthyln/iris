@@ -10,12 +10,12 @@ export interface Capture {
     lastSeen: number
 }
 
-/** Query parameters that only say where a visitor came from, so the feed is the same with them. */
-const REFERRER_PARAM = /^(utm_\w+|ref|source|from|type)$/i
+/** Query parameters the feed is the same with: where a visitor came from, and FeedBurner's `format=xml`. */
+const NEUTRAL_PARAM = /^(?:(?:utm_\w+|ref|source|from|type)=|format=xml$)/i
 
 /**
  * Whether a captured URL is the feed at `feedUrl`: the same but for the scheme,
- * `www.`, port, case, a trailing slash and referrer parameters. The listing is
+ * `www.`, port, case, a trailing slash and parameters that don't change it. The listing is
  * by prefix, so it holds others too: a page of the feed, or the comments feed
  * of a post (WordPress's `?attachment_id=`), whose items are not this feed's.
  */
@@ -31,7 +31,7 @@ export function isCaptureOfFeed(original: string, feedUrl: string): boolean {
     for (const [name, value] of feed.searchParams) {
         if (captured.searchParams.get(name) !== value) return false
     }
-    return [...captured.searchParams.keys()].every(name => feed.searchParams.has(name) || REFERRER_PARAM.test(name))
+    return [...captured.searchParams].every(([name, value]) => feed.searchParams.has(name) || NEUTRAL_PARAM.test(`${name}=${value}`))
 }
 
 /** The list of captures isn't available. */

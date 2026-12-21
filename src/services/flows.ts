@@ -103,15 +103,19 @@ export async function refreshFeed(feedGuid: string, env: Env, ctx?: ExecutionCon
             continue
         }
 
-        const {channel, items} = parseRssText(fetchResult.content)
+        const {channel, items: listed} = parseRssText(fetchResult.content)
         // Recorded once its items are handled (below), not here: a recorded
         // file is never read again, so a failure in between would lose them.
-        const feedFile = await createFeedFile(feedSource, fetchResult, items)
+        const feedFile = await createFeedFile(feedSource, fetchResult, listed)
         if (isMetadataSource) metadataChannel = channel
 
         const fingerprints = await getFeedItemFingerprintsByGuids(
-            db, feedGuid, items.map(i => i.guid),
+            db, feedGuid, listed.map(i => i.guid),
         )
+        // A post may be listed under another GUID than it is stored with: at
+        // another of the feed's addresses, or since the publisher moved.
+        const renamed = await getItemsStoredUnderOtherGuids(db, feedGuid, listed.filter(i => !fingerprints.has(i.guid)), {sameDate: true})
+        const items = listed.filter(i => !renamed.has(i.guid))
 
         // classify items (new / updated / backfill / unchanged) before persisting
         const classified = await Promise.all(items.map(async item => {

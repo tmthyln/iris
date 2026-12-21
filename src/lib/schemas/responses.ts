@@ -50,6 +50,58 @@ export const FeedCoverageSchema = z.strictObject({
     unmeasured_files: z.number(),
 })
 
+/** What a feed's older copies of one kind (pages, snapshots) amount to. */
+const OlderCopiesSchema = z.strictObject({
+    files: z.number(),
+    /** When a backfill last read one; one under way reads the next within seconds, unless it is made to wait. */
+    last_fetched: isoDate,
+    covers_from: isoDate.nullable(),
+    covers_to: isoDate.nullable(),
+    /** When a backfill last went through all of them; null if none has. */
+    exhausted_at: isoDate.nullable(),
+})
+
+/** A URL the feed is or was published at (src/services/addresses.ts). */
+export const FeedAddressSchema = z.strictObject({
+    url: z.string(),
+    /** Checked for new posts hourly; otherwise a former address, whose snapshots are still searched. */
+    active: z.boolean(),
+    /** The one the feed's title and artwork come from. */
+    primary: z.boolean(),
+    last_fetched: isoDate.nullable(),
+    /** When it last brought new or changed posts. */
+    last_updated: isoDate.nullable(),
+    pages: OlderCopiesSchema.nullable(),
+    archive: OlderCopiesSchema.nullable(),
+})
+
+const FoundFeedSchema = z.strictObject({
+    title: z.string(),
+    posts: z.number(),
+    /** How many of them the feed holds already. */
+    known: z.number(),
+    oldest: isoDate.nullable(),
+    newest: isoDate.nullable(),
+})
+
+/** What is at a URL that might be an address of a feed. */
+export const AddressLookupSchema = z.strictObject({
+    /** The URL looked up, or the feed the page there links to. */
+    url: z.string(),
+    /** The feed it is an address of already. */
+    used_by: z.strictObject({guid: z.string(), title: z.string()}).nullable(),
+    live: FoundFeedSchema.nullable(),
+    live_error: z.string().nullable(),
+    archive: z.strictObject({
+        captures: z.number(),
+        from: isoDate,
+        to: isoDate,
+        /** One of the snapshots; null when it couldn't be read. */
+        sample: FoundFeedSchema.extend({captured_at: isoDate}).nullable(),
+    }).nullable(),
+    archive_error: z.string().nullable(),
+})
+
 export const FeedItemPreviewSchema = z.strictObject({
     guid: z.string(),
     source_feed: z.string(),
@@ -142,6 +194,8 @@ export const FindResultSchema = z.strictObject({
 })
 
 export type ClientFeed = z.output<typeof FeedSchema>
+export type ClientFeedAddress = z.output<typeof FeedAddressSchema>
+export type ClientAddressLookup = z.output<typeof AddressLookupSchema>
 export type ClientFeedCoverage = z.output<typeof FeedCoverageSchema>
 export type ClientFeedItemPreview = z.output<typeof FeedItemPreviewSchema>
 export type ClientFeedItem = z.output<typeof FeedItemSchema>

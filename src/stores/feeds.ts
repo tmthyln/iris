@@ -129,11 +129,6 @@ export const useFeedStore = defineStore('feeds', () => {
         await client.refreshFeed(guid)
     }
 
-    async function planFeedArchives(guid: string) {
-        await client.planFeedArchives(guid)
-        patchFeed(guid, {has_archives: true})
-    }
-
     async function updateFeedAlias(guid: string, alias: string) {
         const success = (await client.modifyFeed(guid, {alias})).ok
         if (success) patchFeed(guid, {alias})
@@ -157,6 +152,6 @@ export const useFeedStore = defineStore('feeds', () => {
     return {
         feeds, feedsLoadState, allCategories, feedsByCategory,
         loadFeeds, reloadFeeds, afterFeedsLoaded, getFeedById, patchFeed,
-        refreshFeed, planFeedArchives, updateFeedAlias, updateFeedCategories, setNotifyEnabled,
+        refreshFeed, updateFeedAlias, updateFeedCategories, setNotifyEnabled,
     }
 })

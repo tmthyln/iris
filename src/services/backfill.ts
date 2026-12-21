@@ -22,12 +22,14 @@ import {
     getFeedCoverage,
     getFeedMaxItemDate,
     getRequestedUrls,
+    getUpdatableFeedSources,
+    isFeedAddress,
     markFeedSourceExhausted,
     nextUnmeasuredFile,
     setFileCoverage,
 } from './crud'
 import {storeMissingItems} from './flows'
-import {ServerFeed, ServerFeedFile, type FeedSourceKind} from './models'
+import {ServerFeed, ServerFeedFile, ServerFeedSource, type FeedSourceKind} from './models'
 import {retryDelaySeconds} from './tasks'
 import type {FeedProcessingTask, FetchFeedPageTask, FillFeedGapTask} from './types'
 import {coversFrom} from './utils/covers-from'
@@ -65,9 +67,11 @@ export class RefusedError extends Error {
 const isRefusal = (status: number) => status === 429 || status === 503
 
 /**
- * Start a backfill of each of the feed's live sources. A feed whose files from
- * before coverage was recorded haven't been measured is measured first, and
- * comes back here after: it would look like it had no history at all.
+ * Start a backfill of a feed, which goes through its addresses one after the
+ * other: the ones it is published at now, then its former ones, of which only
+ * the Wayback Machine has copies. A feed whose files from before coverage was
+ * recorded haven't been measured is measured first, and comes back here after:
+ * it would look like it had no history at all.
  */
 export async function planFeedArchives(feedGuid: string, env: Env, measured = false) {
     const db = env.DB
@@ -80,19 +84,29 @@ export async function planFeedArchives(feedGuid: string, env: Env, measured = fa
         return
     }
 
-    const sources = (await feed.feedSources(db)).filter(source => source.kind === 'live' && source.actively_updating)
-    for (const {feed_url: feedSourceUrl} of sources) {
-        const first = await readFirstPage(feedSourceUrl)
-        if (first) {
-            await send(env, {type: 'fetch-feed-page', feedGuid, feedSourceUrl, page: 2, ...first})
-        } else {
-            await send(env, {type: 'fill-feed-gap', feedGuid, feedSourceUrl})
-        }
+    const active = (await getUpdatableFeedSources(db, feedGuid)).map(({feed_url}) => feed_url)
+    const former = (await feed.feedSources(db))
+        .filter(source => source.kind === 'live' && !source.actively_updating)
+        .map(({feed_url}) => feed_url)
+    await startNextAddress(env, feedGuid, [...active, ...former])
+}
+
+/** Go on with the first of the addresses left, if any. */
+async function startNextAddress(env: Env, feedGuid: string, addresses: readonly string[] = []) {
+    const [feedSourceUrl, ...rest] = addresses
+    if (feedSourceUrl === undefined) return
+
+    const source = await ServerFeedSource.get(env.DB, feedSourceUrl)
+    const first = source?.actively_updating ? await readFirstPage(feedSourceUrl) : null
+    if (first) {
+        await send(env, {type: 'fetch-feed-page', feedGuid, feedSourceUrl, rest, page: 2, ...first})
+    } else {
+        await send(env, {type: 'fill-feed-gap', feedGuid, feedSourceUrl, rest})
     }
 }
 
 /** What the walk through a feed's pages starts from; null when the feed can't be read, or lists nothing dated. */
-async function readFirstPage(feedUrl: string): Promise<Omit<FetchFeedPageTask, 'type' | 'feedGuid' | 'feedSourceUrl' | 'page'> | null> {
+async function readFirstPage(feedUrl: string): Promise<Omit<FetchFeedPageTask, 'type' | 'feedGuid' | 'feedSourceUrl' | 'rest' | 'page'> | null> {
     try {
         const {items, capturedAt} = await fetchDocument(feedUrl)
         const from = coversFrom(items, capturedAt)
@@ -254,14 +268,15 @@ export function pagesSourceUrl(feedUrl: string) {
  */
 export async function fetchFeedPage(task: FetchFeedPageTask, env: Env) {
     const db = env.DB
-    const {feedGuid, feedSourceUrl, page} = task
+    const {feedGuid, feedSourceUrl, rest, page} = task
     const feed = await ServerFeed.get(db, feedGuid)
     if (!feed) return
+    if (!await isFeedAddress(db, feedGuid, feedSourceUrl)) return startNextAddress(env, feedGuid, rest)  // removed meanwhile
 
     const sourceUrl = pagesSourceUrl(feedSourceUrl)
     const requestUrl = sourceUrl.replace('*', String(page))
     const frontier = new Date(task.frontier)
-    const fillGaps = () => send(env, {type: 'fill-feed-gap', feedGuid, feedSourceUrl}, STEP_DELAY_SEC)
+    const fillGaps = () => send(env, {type: 'fill-feed-gap', feedGuid, feedSourceUrl, rest}, STEP_DELAY_SEC)
 
     let from: Date
     let next: Pick<FetchFeedPageTask, 'previousGuid' | 'previousCapturedAt'>
@@ -297,7 +312,7 @@ export async function fetchFeedPage(task: FetchFeedPageTask, env: Env) {
         return
     }
     await send(env, {
-        type: 'fetch-feed-page', feedGuid, feedSourceUrl,
+        type: 'fetch-feed-page', feedGuid, feedSourceUrl, rest,
         page: page + 1, frontier: reached.toISOString(), firstGuid: task.firstGuid, ...next, stalls,
     }, STEP_DELAY_SEC)
 }
@@ -349,21 +364,26 @@ export function nextCapture(
  */
 export async function fillFeedGap(task: FillFeedGapTask, env: Env) {
     const db = env.DB
-    const {feedGuid, feedSourceUrl} = task
+    const {feedGuid, feedSourceUrl, rest} = task
     const feed = await ServerFeed.get(db, feedGuid)
     if (!feed) return
+    if (!await isFeedAddress(db, feedGuid, feedSourceUrl)) {  // removed meanwhile
+        if (task.captureList) await env.RSS_CACHE_BUCKET.delete(task.captureList)
+        return startNextAddress(env, feedGuid, rest)
+    }
 
     const sourceUrl = waybackSourceUrl(feedSourceUrl)
     if (!task.captureList) {
         try {
             const captures = await fetchCaptures(feedSourceUrl)
-            if (captures.length === 0) return
+            if (captures.length === 0) return await startNextAddress(env, feedGuid, rest)
             const captureList = `capture-list/${await sha256Encode(feedSourceUrl)}-${Date.now()}.json`
             await env.RSS_CACHE_BUCKET.put(captureList, JSON.stringify(captures))
-            await send(env, {type: 'fill-feed-gap', feedGuid, feedSourceUrl, captureList}, STEP_DELAY_SEC)
+            await send(env, {type: 'fill-feed-gap', feedGuid, feedSourceUrl, rest, captureList}, STEP_DELAY_SEC)
         } catch (error) {
             const refused = error instanceof CaptureListError && isRefusal(error.response.status)
-            await retryLater(env, task, refused ? new RefusedError(feedSourceUrl, error.response) : error)
+            const outcome = await retryLater(env, task, refused ? new RefusedError(feedSourceUrl, error.response) : error)
+            if (outcome === 'skip') await startNextAddress(env, feedGuid, rest)
         }
         return
     }
@@ -394,7 +414,8 @@ export async function fillFeedGap(task: FillFeedGapTask, env: Env) {
         if (!position || !capture) {
             await env.RSS_CACHE_BUCKET.delete(task.captureList)
             await markFeedSourceExhausted(db, sourceUrl)
-            log.info('Finished a backfill', {feedGuid, feedSourceUrl, gapsLeft: gaps.length, complete})
+            log.info('Finished backfilling from an address', {feedGuid, feedSourceUrl, gapsLeft: gaps.length, complete, addressesLeft: rest?.length ?? 0})
+            await startNextAddress(env, feedGuid, rest)
             return
         }
     }
@@ -410,7 +431,7 @@ export async function fillFeedGap(task: FillFeedGapTask, env: Env) {
     const advanced = from !== null && from.toISOString() < position.frontier
     const seen = waybackTime(capture.lastSeen).toISOString()
     await send(env, {
-        type: 'fill-feed-gap', feedGuid, feedSourceUrl, captureList: task.captureList,
+        type: 'fill-feed-gap', feedGuid, feedSourceUrl, rest, captureList: task.captureList,
         position: {
             ...position,
             frontier: advanced ? from!.toISOString() : position.frontier,

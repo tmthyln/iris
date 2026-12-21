@@ -1,7 +1,7 @@
 import {env} from 'cloudflare:workers'
 import {afterEach, beforeEach, describe, expect, test, vi} from 'vitest'
 import {nextCapture, pagesSourceUrl} from './backfill'
-import {getFeedCoverage} from './crud'
+import {deleteFeedSources, getFeedCoverage} from './crud'
 import {refreshFeed} from './flows'
 import {ServerFeedFile} from './models'
 import {runTask} from './tasks'
@@ -73,13 +73,13 @@ function serve(world: World) {
 }
 
 /** Run a feed's backfill to its end, answering the URLs it requested. */
-async function backfill({onStep, onSend}: {onStep?: (task: FeedProcessingTask) => void, onSend?: (task: {refusals?: number}, delaySeconds: number) => void} = {}) {
+async function backfill({onStep, onSend}: {onStep?: (task: FeedProcessingTask) => unknown, onSend?: (task: {refusals?: number}, delaySeconds: number) => void} = {}) {
     const {env: e, queue} = testEnv()
     const chain: FeedProcessingTask[] = [{type: 'plan-feed-archives', feedGuid: 'feed-a'}]
     let steps = 0
     for (let task = chain.shift(); task; task = chain.shift()) {
         if (++steps > 500) throw new Error('The backfill does not end')
-        onStep?.(task)
+        await onStep?.(task)
         await runTask(task, e)
         for (const {body, options} of queue.messages) onSend?.(body as {refusals?: number}, options?.delaySeconds ?? 0)
         chain.push(...queue.messages.splice(0).map(({body}) => body).filter(({type}) => !/embed|summarize/.test(type)))
@@ -378,6 +378,41 @@ describe('the Wayback Machine', () => {
         serve({now: 50, posts: range(1, 50), listed: 10, captures: [40]})
         await refresh()
         await backfill()
+        expect((await env.RSS_CACHE_BUCKET.list({prefix: 'capture-list/'})).objects).toEqual([])
+    })
+})
+
+describe('a feed with a former address', () => {
+    const FORMER = 'http://feeds.example.net/old'
+
+    test('has the snapshots of that one searched as well, but no pages of it', async () => {
+        await subscribe()
+        await seedFeedSource('feed-a', {feed_url: FORMER, actively_updating: false})
+        const captured = (days: number[]) => new Response(JSON.stringify([['timestamp', 'original', 'digest'], ...days.map(day => [String(stamp(day)), FORMER, `f${day}`])]))
+        const {calls} = serve({
+            now: 60, posts: range(1, 60), listed: 10, captures: [55, 48],
+            override: url => url.includes('/cdx/') && url.includes('feeds.example.net') ? captured(range(1, 45)) : undefined,
+        })
+        await refresh()
+        await backfill()
+
+        expect(await storedDays()).toEqual([...range(1, 48), ...range(46, 60)].filter((day, i, days) => days.indexOf(day) === i).sort((a, b) => a - b))
+        expect(calls.filter(({url}) => url.startsWith(FORMER))).toEqual([])
+        const {results} = await db.prepare("SELECT feed_url, COUNT(*) AS files FROM feed_file WHERE request_url IS NOT NULL GROUP BY 1 ORDER BY 1").all<{feed_url: string}>()
+        expect(results.map(({feed_url}) => feed_url)).toEqual([`https://web.archive.org/web/*/${FORMER}`, `https://web.archive.org/web/*/${FEED_URL}`])
+    })
+
+    test('goes on with the next address when one is removed in the middle', async () => {
+        await subscribe()
+        await seedFeedSource('feed-a', {feed_url: FORMER, actively_updating: false})
+        const {calls} = serve({now: 60, posts: range(1, 60), listed: 10, captures: range(1, 59)})
+        await refresh()
+        await backfill({onStep: async task => {
+            if (task.type === 'fill-feed-gap' && task.position) await deleteFeedSources(db, env.RSS_CACHE_BUCKET, 'feed-a', [FEED_URL, `https://web.archive.org/web/*/${FEED_URL}`])
+        }})
+
+        expect(requests(calls, encodeURIComponent(FORMER))).toBe(1)
+        expect(await countRows('feed_source')).toBe(1)
         expect((await env.RSS_CACHE_BUCKET.list({prefix: 'capture-list/'})).objects).toEqual([])
     })
 })

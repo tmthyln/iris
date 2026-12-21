@@ -336,6 +336,78 @@ export async function ensureFeedSource(db: D1Database, feedGuid: string, url: st
     await source.persistTo(db)
 }
 
+export interface FeedSourceSummary {
+    feed_url: string
+    kind: FeedSourceKind
+    actively_updating: number
+    last_fetched: string
+    last_updated: string
+    exhausted_at: string | null
+    files: number
+    covers_from: string | null
+    covers_to: string | null
+}
+
+/** A feed's sources, each with how many files were read there and the time they span. */
+export async function getFeedSourceSummaries(db: D1Database, feedGuid: string) {
+    const {results} = await db
+        .prepare(`
+            SELECT feed_source.feed_url, kind, actively_updating, last_fetched, last_updated, exhausted_at,
+                   COUNT(feed_file.id) AS files,
+                   MIN(CASE WHEN covers_from < covers_to THEN covers_from END) AS covers_from,
+                   MAX(CASE WHEN covers_from < covers_to THEN covers_to END) AS covers_to
+            FROM feed_source LEFT JOIN feed_file ON feed_file.feed_url = feed_source.feed_url
+            WHERE feed_source.referenced_feed = ?
+            GROUP BY feed_source.feed_url`)
+        .bind(feedGuid)
+        .all<FeedSourceSummary>()
+    return results
+}
+
+/** Whether a URL is one of the feed's addresses. */
+export async function isFeedAddress(db: D1Database, feedGuid: string, url: string) {
+    return await db
+        .prepare("SELECT 1 FROM feed_source WHERE feed_url = ? AND referenced_feed = ? AND kind = 'live'")
+        .bind(url, feedGuid)
+        .first() !== null
+}
+
+/** Check an address hourly, or no longer. */
+export async function setAddressActive(db: D1Database, url: string, active: boolean) {
+    await db.prepare('UPDATE feed_source SET actively_updating = ? WHERE feed_url = ?').bind(active ? 1 : 0, url).run()
+}
+
+/** Take the feed's title and artwork from this address, and no longer from another. */
+export async function setPrimaryAddress(db: D1Database, feedGuid: string, url: string) {
+    await db
+        .prepare("UPDATE feed_source SET primary_source = (feed_url = ?1) WHERE referenced_feed = ?2 AND kind = 'live'")
+        .bind(url, feedGuid)
+        .run()
+}
+
+/** Delete sources, with the record of their files and the files themselves. The posts they brought stay. */
+export async function deleteFeedSources(db: D1Database, bucket: R2Bucket, feedGuid: string, urls: readonly string[]) {
+    const matching = `referenced_feed = ? AND feed_url IN (${urls.map(() => '?').join(',')})`
+    const {results} = await db
+        .prepare(`SELECT cached_file FROM feed_file WHERE ${matching}`)
+        .bind(feedGuid, ...urls)
+        .all<{cached_file: string}>()
+    await db.prepare(`DELETE FROM feed_source WHERE ${matching}`).bind(feedGuid, ...urls).run()
+
+    // R2 deletes at most 1,000 objects a call
+    for (let i = 0; i < results.length; i += 1000) {
+        await bucket.delete(results.slice(i, i + 1000).map(({cached_file}) => cached_file))
+    }
+}
+
+/** How many of `items` the feed holds, under their own GUID or another. */
+export async function countKnownItems(db: D1Database, feedGuid: string, items: readonly ChannelItemData[]) {
+    const known = await getFeedItemFingerprintsByGuids(db, feedGuid, items.map(({guid}) => guid))
+    const unknown = items.filter(({guid}) => !known.has(guid))
+    const renamed = await getItemsStoredUnderOtherGuids(db, feedGuid, unknown)
+    return items.filter(({guid}) => known.has(guid) || renamed.has(guid)).length
+}
+
 /** Note that a backfill read this source to its end. */
 export async function markFeedSourceExhausted(db: D1Database, url: string) {
     await db
@@ -358,11 +430,16 @@ export async function getRequestedUrls(db: D1Database, sourceUrl: string) {
  * they make GUIDs, or fill in a blank one later, and an old copy of the feed
  * then lists a known post as if it were another. The same post has the same
  * title and link, but for http and https; the link alone may be the feed's
- * own on every item. Answers the GUIDs as the items have them.
+ * own on every item. `sameDate` asks for the same date as well, for a feed's
+ * current posts, where two may share a title and link. Answers the GUIDs as the
+ * items have them.
  */
 export async function getItemsStoredUnderOtherGuids(
-    db: D1Database, feedGuid: string, items: readonly Pick<ChannelItemData, 'guid' | 'link' | 'title'>[],
+    db: D1Database, feedGuid: string, items: readonly Pick<ChannelItemData, 'guid' | 'link' | 'title' | 'date'>[],
+    {sameDate = false} = {},
 ) {
+    const time = (date: string | null) => sameDate ? String(new Date(date ?? NaN).getTime()) : ''
+    const key = ({link, title, date}: {link: string, title: string, date: string | null}) => `${bare(link)} ${title} ${time(date)}`
     const bare = (link: string) => link.replace(/^https?:/, '')
     const links = [...new Set(items.filter(({link}) => link).flatMap(({link}) => [`http:${bare(link)}`, `https:${bare(link)}`]))]
     const stored = new Set<string>()
@@ -373,12 +450,12 @@ export async function getItemsStoredUnderOtherGuids(
         const chunk = links.slice(i, i + CHUNK)
         // `+source_feed` keeps the planner on the link index
         const {results} = await db
-            .prepare(`SELECT link, title FROM feed_item WHERE +source_feed = ? AND link IN (${chunk.map(() => '?').join(',')})`)
+            .prepare(`SELECT link, title, date FROM feed_item WHERE +source_feed = ? AND link IN (${chunk.map(() => '?').join(',')})`)
             .bind(feedGuid, ...chunk)
-            .all<{link: string, title: string}>()
-        for (const {link, title} of results) stored.add(`${bare(link)} ${title}`)
+            .all<{link: string, title: string, date: string | null}>()
+        for (const row of results) stored.add(key(row))
     }
-    return new Set(items.filter(({link, title}) => link && stored.has(`${bare(link)} ${title}`)).map(({guid}) => guid))
+    return new Set(items.filter(item => item.link && stored.has(key(item))).map(({guid}) => guid))
 }
 
 export interface FeedItemFingerprint {

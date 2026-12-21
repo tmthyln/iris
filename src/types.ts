@@ -30,6 +30,12 @@ type Json<T> = InferResponseType<T, 200>
 export type Feed = Json<Rpc['api']['feed']['$get']>[number]
 export type FeedUpdate = InferRequestType<Rpc['api']['feed'][':guid']['$patch']>['json']
 
+/** A URL the feed is or was published at, with its older copies. */
+export type FeedAddress = Json<Rpc['api']['feed'][':guid']['address']['$get']>['items'][number]
+export type AddressLookup = Json<Rpc['api']['feed'][':guid']['address']['lookup']['$post']>
+export type AddressPatch = InferRequestType<Rpc['api']['feed'][':guid']['address'][':url']['$patch']>['json']
+export type FeedCoverage = Json<Rpc['api']['feed'][':guid']['coverage']['$get']>
+
 export type FeedItemPreview = Json<Rpc['api']['queue']['$get']>['items'][number]
 export type FeedItem = Json<Rpc['api']['feeditem'][':guid']['$get']>
 export type FeedItemUpdate = InferRequestType<Rpc['api']['feeditem'][':guid']['$patch']>['json']

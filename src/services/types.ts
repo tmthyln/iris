@@ -17,8 +17,9 @@ export interface PlanFeedArchivesTask {
 export interface FetchFeedPageTask {
     readonly type: 'fetch-feed-page'
     readonly feedGuid: string
-    /** The live source paged through. */
+    /** The address paged through, and the ones to go through after it. */
     readonly feedSourceUrl: string
+    readonly rest?: readonly string[]
     readonly page: number
     /** How far back the pages before this one reach. */
     readonly frontier: string
@@ -37,8 +38,9 @@ export interface FetchFeedPageTask {
 export interface FillFeedGapTask {
     readonly type: 'fill-feed-gap'
     readonly feedGuid: string
-    /** The live source the snapshots are of. */
+    /** The address the snapshots are of, and the ones to go through after it. */
     readonly feedSourceUrl: string
+    readonly rest?: readonly string[]
     /** Where the list of captures is kept in R2; absent in the first step, which gets it. */
     readonly captureList?: string
     /** The gap being filled; absent before the first. */

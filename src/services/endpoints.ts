@@ -23,7 +23,10 @@ import {
     createFeedSource,
     createTranscriptRequest,
     getActiveTranscriptRequest,
+    deleteFeedSources,
     getFeedCoverage,
+    setAddressActive,
+    setPrimaryAddress,
     getFeeds,
     getBookmarkedFeedItems,
     getChangedFeedItems,
@@ -69,6 +72,9 @@ import {apiError, jsonBody, queryParams} from './validation'
 import {
     ChangesQuerySchema,
     ClientLogSchema,
+    AddressCreateSchema,
+    AddressLookupRequestSchema,
+    AddressPatchSchema,
     FeedCreateSchema,
     FeedItemsQuerySchema,
     FeedPatchSchema,
@@ -88,6 +94,9 @@ import {
     TranscriptRequestSchema,
 } from '../lib/schemas/requests'
 import {builtinStream} from '../lib/streams'
+import {listFeedAddresses, lookUpAddress, NEVER} from './addresses'
+import {pagesSourceUrl} from './backfill'
+import {waybackSourceUrl} from './utils/wayback'
 import {log, sanitizeId, traced, withLogContext} from "./utils/log";
 
 type Bindings = {Bindings: Env}
@@ -171,6 +180,12 @@ const searchRoutes = new Hono<Bindings>()
 /******************************************************************************
  * Feed endpoints
  *****************************************************************************/
+
+/** Read a feed's new address, and search every address for posts it is missing. */
+async function dispatchAfterAddressChange(env: Env, feedGuid: string, refresh: boolean) {
+    if (refresh) await env.FEED_PROCESSING_QUEUE.send(traced({type: 'refresh-feed', feedGuid} satisfies RefreshFeedTask))
+    await env.FEED_PROCESSING_QUEUE.send(traced({type: 'plan-feed-archives', feedGuid} satisfies PlanFeedArchivesTask))
+}
 
 const feedRoutes = new Hono<Bindings>()
     .get('/feed', async (c) => {
@@ -270,6 +285,73 @@ const feedRoutes = new Hono<Bindings>()
         if (!feed) return apiError(c, 404, `No feed found with guid: ${feedGuid}`)
 
         return c.json(await getFeedCoverage(c.env.DB, feedGuid), 200)
+    })
+    .get('/feed/:guid/address', async (c) => {
+        const feedGuid = c.req.param('guid')
+        const feed = await ServerFeed.get(c.env.DB, feedGuid)
+        if (!feed) return apiError(c, 404, `No feed found with guid: ${feedGuid}`)
+
+        return c.json({items: await listFeedAddresses(c.env.DB, feedGuid)}, 200)
+    })
+    // What is at a URL, for someone to judge before adding it. Changes nothing.
+    .post('/feed/:guid/address/lookup', jsonBody(AddressLookupRequestSchema, {entity: 'address'}), async (c) => {
+        const feedGuid = c.req.param('guid')
+        const feed = await ServerFeed.get(c.env.DB, feedGuid)
+        if (!feed) return apiError(c, 404, `No feed found with guid: ${feedGuid}`)
+
+        return c.json(await lookUpAddress(c.env.DB, feed, c.req.valid('json').url), 200)
+    })
+    .post('/feed/:guid/address', jsonBody(AddressCreateSchema, {entity: 'address'}), async (c) => {
+        const db = c.env.DB
+        const feedGuid = c.req.param('guid')
+        const {url, active} = c.req.valid('json')
+        const feed = await ServerFeed.get(db, feedGuid)
+        if (!feed) return apiError(c, 404, `No feed found with guid: ${feedGuid}`)
+
+        const existing = await ServerFeedSource.get(db, url)
+        if (existing) {
+            const owner = await ServerFeed.get(db, existing.referenced_feed)
+            return apiError(c, 409, existing.referenced_feed === feedGuid
+                ? 'This feed already has that address.'
+                : `That address belongs to another feed: ${owner?.alias || owner?.title}.`)
+        }
+        await new ServerFeedSource({
+            feed_url: url,
+            referenced_feed: feedGuid,
+            actively_updating: active,
+            last_updated: NEVER,
+            last_fetched: NEVER,
+            kind: 'live',
+            primary_source: false,
+        }).persistTo(db)
+
+        await dispatchAfterAddressChange(c.env, feedGuid, active)
+        return c.json({items: await listFeedAddresses(db, feedGuid)}, 201)
+    })
+    .patch('/feed/:guid/address/:url', jsonBody(AddressPatchSchema, {entity: 'address'}), async (c) => {
+        const db = c.env.DB
+        const {guid: feedGuid, url} = c.req.param()
+        const {active, primary} = c.req.valid('json')
+        const source = await ServerFeedSource.get(db, url)
+        if (source?.referenced_feed !== feedGuid || source.kind !== 'live') return apiError(c, 404, `This feed has no address ${url}`)
+        if (primary && !(active ?? source.actively_updating)) return apiError(c, 409, 'The title and artwork can only come from an address that is checked.')
+
+        if (active !== undefined && active !== source.actively_updating) {
+            await setAddressActive(db, url, active)
+            if (active) await dispatchAfterAddressChange(c.env, feedGuid, true)
+        }
+        if (primary) await setPrimaryAddress(db, feedGuid, url)
+        return c.json({items: await listFeedAddresses(db, feedGuid)}, 200)
+    })
+    .delete('/feed/:guid/address/:url', async (c) => {
+        const db = c.env.DB
+        const {guid: feedGuid, url} = c.req.param()
+        const addresses = await listFeedAddresses(db, feedGuid)
+        if (!addresses.some(address => address.url === url)) return apiError(c, 404, `This feed has no address ${url}`)
+        if (addresses.length === 1) return apiError(c, 409, 'A feed needs at least one address.')
+
+        await deleteFeedSources(db, c.env.RSS_CACHE_BUCKET, feedGuid, [url, pagesSourceUrl(url), waybackSourceUrl(url)])
+        return c.json({items: await listFeedAddresses(db, feedGuid)}, 200)
     })
     .patch('/feed/:guid', jsonBody(FeedPatchSchema, {entity: 'feed'}), async (c) => {
         await updateFeed(c.env.DB, c.req.param('guid'), c.req.valid('json'))

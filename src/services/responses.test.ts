@@ -5,13 +5,15 @@
  * here (docs/api-schemas.md).
  */
 import {env} from 'cloudflare:workers'
-import {beforeEach, describe, expect, test} from 'vitest'
+import {beforeEach, describe, expect, test, vi} from 'vitest'
 import {z} from 'zod'
 import {
     FeedItemPreviewSchema,
     FeedItemSchema,
     FeedSchema,
     FindResultSchema,
+    AddressLookupSchema,
+    FeedAddressSchema,
     FeedCoverageSchema,
     NotificationSchema,
     StreamSchema,
@@ -21,7 +23,7 @@ import {
 import {createNotification, createTranscriptRequest, updateTranscriptStatus} from './crud'
 import {embedFeedItem} from './embeddings'
 import {app} from './endpoints'
-import {resetStorage, seedFeed, seedFeedItem, testEnv} from './testing/fixtures'
+import {mockFetch, resetStorage, seedFeed, seedFeedItem, seedFeedSource, testEnv} from './testing/fixtures'
 
 const db = env.DB
 
@@ -65,6 +67,19 @@ describe('responses match their schemas', () => {
         conforms(z.array(FeedSchema).nonempty(), await send('/api/feed'))
         conforms(FeedSchema, await send('/api/feed/pod'))
         conforms(FeedCoverageSchema, await send('/api/feed/pod/coverage'))
+    })
+
+    test('a feed\'s addresses, and what is at one', async () => {
+        await seedFeedSource('pod', {feed_url: 'https://example.com/feed'})
+        await seedFeedSource('pod', {feed_url: 'https://web.archive.org/web/*/https://example.com/feed', kind: 'wayback', actively_updating: false})
+        conforms(items(FeedAddressSchema), await send('/api/feed/pod/address'))
+
+        const rss = '<rss><channel><title>Bees</title><item><guid>ep-1</guid><pubDate>Mon, 01 Jan 2024 00:00:00 GMT</pubDate></item></channel></rss>'
+        mockFetch(({url}) => new Response(url.includes('/cdx/') ? JSON.stringify([['timestamp', 'original', 'digest'], ['20240101000000', 'https://old.example/feed', 'a']]) : rss))
+        const lookup = await send('/api/feed/pod/address/lookup', {method: 'POST', body: JSON.stringify({url: 'https://old.example/feed'})})
+        vi.unstubAllGlobals()
+        conforms(AddressLookupSchema, lookup)
+        expect(lookup).toMatchObject({live: {known: 1}, archive: {captures: 1, sample: {known: 1}}})
     })
 
     test('item lists, as cursor pages', async () => {

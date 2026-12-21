@@ -201,15 +201,6 @@ describe('single-feed actions', () => {
         expect(vi.mocked(client.refreshFeed)).toHaveBeenCalledExactlyOnceWith('feed-1')
     })
 
-    it('planFeedArchives marks the feed as having archives', async () => {
-        stubClient('planFeedArchives', ok(undefined, 202))
-        const store = useFeedStore()
-        const feed = makeFeed({has_archives: false})
-        store.feeds = [feed]
-        await store.planFeedArchives(feed.guid)
-        expect(store.feeds[0].has_archives).toBe(true)
-    })
-
     it('updateFeedAlias applies the alias only on success', async () => {
         const store = useFeedStore()
         const feed = makeFeed({alias: 'old'})

@@ -48,3 +48,20 @@ export function formatTimestamp(seconds: number): string {
     const s = String(total % 60).padStart(2, '0')
     return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`
 }
+
+const DAY_MS = 24 * 60 * 60 * 1000
+
+/** A length of time in the unit a person would use: "3 days", "2 months", "5.8 years". */
+export function formatSpan(ms: number): string {
+    const days = Math.max(0, ms) / DAY_MS
+    const count = (n: number, unit: string) => `${n} ${unit}${n === 1 ? '' : 's'}`
+    if (days < 1.5) return days < 0.75 ? 'less than a day' : '1 day'
+    if (days < 60) return count(Math.round(days), 'day')
+    if (days < 365) return count(Math.round(days / 30.44), 'month')
+    return count(Math.round(days / 36.525) / 10, 'year')
+}
+
+/** A date with its month in letters, in the reader's order. */
+export function formatDay(iso: string): string {
+    return new Date(iso).toLocaleDateString(undefined, {day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC'})
+}

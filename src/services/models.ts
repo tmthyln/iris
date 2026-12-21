@@ -205,8 +205,9 @@ export class ServerFeedFile extends ServerEntity {
 }
 
 /**
- * How a source is read: `live` is the publisher's current feed, `pages` older
- * pages of it, `wayback` the Wayback Machine's snapshots of it.
+ * How a source is read: `live` is an address of the feed, refreshed while
+ * `actively_updating`; `pages` are older pages at one, `wayback` the Wayback
+ * Machine's snapshots of one.
  */
 export type FeedSourceKind = 'live' | 'pages' | 'wayback'
 

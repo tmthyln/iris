@@ -16,6 +16,7 @@ describe('isCaptureOfFeed', () => {
         'http://www.example.com:80/feed/',
         'https://example.com./Feed',
         'https://example.com/feed?ref=blogroll&utm_source=x',
+        'https://example.com/feed?format=xml',
         'https://example.com/feed?',
     ])('takes %s for the feed', url => {
         expect(isCaptureOfFeed(url, FEED)).toBe(true)
@@ -26,6 +27,7 @@ describe('isCaptureOfFeed', () => {
         'https://example.com/feed.xml',
         'https://example.com/feed/?attachment_id=107637',  // a post's comments, on WordPress
         'https://example.com/feed?paged=2',
+        'https://example.com/feed?format=atom',
         'https://blog.example.com/feed',
         'not a url',
     ])('does not take %s for the feed', url => {

@@ -139,6 +139,7 @@ describe('queue', () => {
 
     test('fill-feed-gap stores a snapshot as a file of the wayback source', async () => {
         await seedFeed({guid: 'feed-a'})
+        await seedFeedSource('feed-a', {feed_url: SOURCE_URL})
         mockFetch(request => request.url === SNAPSHOT_URL ? new Response(RSS)
             : request.url.startsWith(CDX_URL_PREFIX) ? new Response(JSON.stringify([['timestamp', 'original', 'digest'], ['20240101000000', SOURCE_URL, 'AAA']]))
             : undefined)
