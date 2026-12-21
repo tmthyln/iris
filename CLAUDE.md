@@ -161,7 +161,7 @@ The API has **no in-app authentication by design** (#205). Production and every 
 
 ### RSS Parsing
 - Uses `fast-xml-parser` in `src/services/utils/files.ts`
-- Handles both blog and podcast feeds (podcast detection via iTunes namespace)
+- Handles both blog and podcast feeds (a podcast has iTunes/podcast channel tags *and* an item with an audio or video enclosure; Substack newsletters carry the tags too, with images as enclosures)
 - Podcast-specific fields: season, episode, duration, enclosure
 
 ## Testing

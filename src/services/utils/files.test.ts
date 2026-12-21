@@ -466,3 +466,55 @@ describe('parseRssText edge cases', () => {
         expect(parsed.items[0].description).toContain('description')
     })
 })
+
+/******************************************************************************
+ * parseRssText — telling podcasts from blogs that carry iTunes tags
+ *****************************************************************************/
+
+describe('parseRssText feed type', () => {
+    // The shape Substack publishes: iTunes tags on every newsletter, and each
+    // post's cover image as its enclosure.
+    const substackRss = (...enclosures: string[]) => `<?xml version="1.0" encoding="UTF-8"?>
+<rss xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:atom="http://www.w3.org/2005/Atom" version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+<channel>
+  <title><![CDATA[A Newsletter]]></title>
+  <link>https://newsletter.example.com</link>
+  <generator>Substack</generator>
+  <atom:link href="https://newsletter.example.com/feed" rel="self" type="application/rss+xml"/>
+  <itunes:owner><itunes:name><![CDATA[A Writer]]></itunes:name></itunes:owner>
+  <itunes:author><![CDATA[A Writer]]></itunes:author>
+  ${enclosures.map((enclosure, i) => `<item>
+    <title><![CDATA[Post ${i}]]></title>
+    <guid isPermaLink="false">https://newsletter.example.com/p/${i}</guid>
+    <link>https://newsletter.example.com/p/${i}</link>
+    <pubDate>Sat, 19 Dec 2026 12:51:30 GMT</pubDate>
+    ${enclosure}
+    <content:encoded><![CDATA[<p>Text</p>]]></content:encoded>
+  </item>`).join('')}
+</channel>
+</rss>`
+    const image = '<enclosure url="https://media.example.com/cover.png" length="0" type="image/jpeg"/>'
+    const audio = '<enclosure url="https://media.example.com/episode" length="0" type="audio/mpeg"/>'
+    const typeOf = (...enclosures: string[]) => parseRssText(substackRss(...enclosures)).channel.type
+
+    it('files a newsletter whose enclosures are images as a blog', () => {
+        const {channel, items} = parseRssText(substackRss(image, image))
+        expect(channel).toMatchObject({type: 'blog', title: 'A Newsletter', author: 'A Writer'})
+        expect(items).toHaveLength(2)
+    })
+
+    it('files one without any enclosure as a blog', () => {
+        expect(typeOf('')).toBe('blog')
+    })
+
+    it('files one with an audio or video item as a podcast', () => {
+        expect(typeOf(image, audio)).toBe('podcast')
+        expect(typeOf('<enclosure url="https://media.example.com/v" type="video/mp4"/>')).toBe('podcast')
+    })
+
+    it('goes by the extension when the enclosure type is missing or generic', () => {
+        expect(typeOf('<enclosure url="https://media.example.com/ep.mp3?source=rss"/>')).toBe('podcast')
+        expect(typeOf('<enclosure url="https://media.example.com/ep.m4a" type="application/octet-stream"/>')).toBe('podcast')
+        expect(typeOf('<enclosure url="https://media.example.com/cover.png"/>')).toBe('blog')
+    })
+})
