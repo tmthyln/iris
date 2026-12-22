@@ -164,63 +164,177 @@ push subscribers, rotate the keypair:
 
 ## Hosting Cost
 
-The cost for hosting the code and data is lower than I originally guessed.
-There are multiple Cloudflare services used with pricing models:
-- D1 (currently in beta)
-- R2 bucket storage
-- Workers/Functions
-- Pages
+Iris runs entirely on Cloudflare's developer platform:
+- Workers (the API, the hourly cron, the queue consumer, and the static frontend)
+- D1 (the database)
+- R2 bucket storage (cached feed files, pinned episode audio)
+- Queues (background feed processing)
+- Durable Objects (the playback queue)
+- Workflows (transcription)
+- Workers AI (preview summaries, transcripts, speaker labels)
+- Workers Logs
+- Access (login)
 
-These calculations are all done assuming this is the only project being run on this account.
-Period of one year.
+The quantities below come from this deployment's real usage over 30 days
+(2026-11-13 to 2026-12-12), multiplied by 12, at December 2026 prices.
+This deployment follows 40 feeds (26 of them podcasts) and holds about 14,000 items.
+The Previews' staging resources are left out; they cost a few cents.
 
-| Service | Line Item   | Est. Quantity  | Est. Yearly Cost |
-|:--------|:------------|----------------|-----------------:|
-| R2      | Storage     | 43.8 GB-months |           $0.657 |
-| R2      | Class A Ops | 182,500 ops    |         $0.82125 |
-| R2      | Class B Ops | 182,500 ops    |          $0.0657 |
-| Pages   | Hosting     | Continuous     |            $0.00 |
+The Workers Paid plan ($5/month) is left out of the total,
+on the assumption that the account already pays for it for other projects.
+As with the original estimate, each line is priced at the billable rate,
+ignoring the usage the plan includes.
+Nearly all of it fits within that included usage
+(see [What it actually costs](#what-it-actually-costs)).
+
+| Service         | Line Item                  | Est. Quantity              | Est. Yearly Cost |
+|:----------------|:---------------------------|----------------------------|-----------------:|
+| Workers         | Requests                   | 352,000 requests           |            $0.11 |
+| Workers         | CPU time                   | 7.0 million CPU-ms         |            $0.14 |
+| Workers         | Static assets              | Continuous                 |            $0.00 |
+| D1              | Rows read                  | 18.6 billion rows          |           $18.64 |
+| D1              | Rows written               | 3.6 million rows           |            $3.62 |
+| D1              | Storage                    | 5.8 GB-months              |            $4.32 |
+| R2              | Storage (feed files)       | 221 GB-months              |            $3.31 |
+| R2              | Storage (pinned audio)     | 17 GB-months               |            $0.26 |
+| R2              | Class A Ops                | 36,600 ops                 |            $0.16 |
+| R2              | Class B Ops                | 400 ops                    |            $0.00 |
+| Queues          | Operations                 | 5.8 million ops            |            $2.32 |
+| Durable Objects | Requests and duration      | 1,000 requests, 22 GB-s    |            $0.00 |
+| Workflows       | Requests, CPU, steps       | ~50 transcriptions         |            $0.00 |
+| Workers AI      | Summaries                  | 12,900 neurons             |            $0.14 |
+| Workers AI      | Transcription (Whisper)    | 48 audio hours             |            $1.55 |
+| Workers Logs    | Ingestion                  | ~14 GB (14 million events) |            $3.52 |
+| Workers Logs    | Storage                    | ~3.3 GB-months             |            $0.33 |
+| Access          | Login                      | 1 user                     |            $0.00 |
+| **Total**       |                            |                            |       **$38.42** |
+| *Optional*      | *Workers Paid plan*        | *12 months*                |         *$60.00* |
+| *Optional*      | *Speaker labels (Nova-3)*  | *48 audio hours*           |         *$14.98* |
 
 Of course, the feature set is different,
 but here are some price comparisons with RSS and podcast aggregators
 (the ones that I'm trying to replace):
-- Iris (this system!): $0.13/month for the first year, $0.62/month at year 10
-- Feedly Pro: $6/month
-- Feedly Pro+: $8.25/month for the first year, $12/month after that
-- Spotify Premium Individual: $10.99/month
-- Spotify Premium Family: $2.83/person/month
+- Iris (this system!): $3.20/month at billable rates in the coming year.
+  On an account that already has Workers Paid, it is under $0.25/month out of pocket.
+  The billable rate rises by about $0.20/month each year as cached feed files and pinned audio accumulate,
+  reaching roughly $5/month at year 10.
+- Feedly Pro: $6.99/month billed annually, $8.99 billed monthly
+- Feedly Pro+: $8.93/month for the first year, $12.37/month after that (billed annually)
+- Spotify Premium Individual: $12.99/month
+- Spotify Premium Family: $3.67/person/month ($21.99 for six people)
 - Apple Podcasts: the price of obtaining an Apple product and selling your soul
 
-### R2
+### What it actually costs
 
-R2 bucket storage is used to cache raw RSS feed files.
-Exact duplicate files are not stored.
-A typical large RSS feed file among those I use and checked is about 100KB.
-Supposing I have 100 different podcasts which update their RSS feed once daily,
-this would be 3.65 GB a year.
-This is well within the free plan limits (and this is an overestimate, at least for me).
+On an account that already pays for Workers Paid, almost every line above is covered by the plan's included usage:
+D1 includes 25 billion rows read, 50 million rows written and 5 GB of storage a month.
+Workers include 10 million requests and 30 million CPU-ms,
+Queues 1 million operations, and Workers Logs 50 GB of ingestion.
+Iris uses a small fraction of each.
 
-At the billable level, this is 43.8 GB-months of storage per year.
-At current [R2 storage rates](https://developers.cloudflare.com/r2/pricing),
-this is $0.657 *per year*.
-(Storage costs will go up at a rate of $0.657/year.)
-
-For update actions done by the worker (fetching RSS feed updates in the background),
-an overestimate is 5 Class A operations/podcast and 5 Class B operations/podcast
-(this is a *significant* overestimation).
-Using the above update frequencies, this results in 182,500 operations of each type/year,
-which is within the free plan limits.
-Assuming billable resources, this would cost
-$0.82125/year for the Class A operations and $0.0657/year for Class B operations.
-
-The website frontend does not make any calls that touch R2.
+Two lines do cost money:
+- **R2 storage** beyond the account's free 10 GB-months.
+  The feed-file cache alone is 13.2 GB and grows by about 0.8 GB a month,
+  so today the overage costs about $0.05/month, rising by about $0.01/month each month.
+- **Workers AI**, if other projects on the account already use up the daily allowance of 10,000 free neurons.
+  Iris uses about 450 neurons a day (summaries plus four hours of transcripts a month),
+  so on an account of its own it would stay free.
 
 ### Workers
 
-The feed updater worker runs once an hour and
-refreshes feeds from their active feed sources.
-Not every feed will be fetched hourly
-(depending on an estimate of each feed's update frequency),
-and most feeds will not have updates every time they're fetched.
+The Worker serves the API, the frontend's static assets (free and unlimited),
+the hourly cron that schedules feed refreshes,
+and the queue consumer that does the refreshing.
+In the measured month it handled 29,300 invocations using 585 seconds of CPU time,
+mostly parsing feed files.
+Requests cost $0.30/million and CPU time $0.02/million ms.
 
 ### D1
+
+D1 is the largest line, and almost all of it is rows read.
+The database answered 510,000 read queries in the month,
+reading 1.55 billion rows, or about 3,000 rows per query.
+The analytics don't say which queries read the most, so measuring that is where to start if cost ever matters.
+At $0.001/million rows, it is still well under the 25 billion rows a month the plan includes.
+
+Writes are cheap because refreshes skip items that haven't changed:
+302,000 rows written in the month, at $1.00/million.
+The database is 480 MB, mostly item content and the full-text search index, at $0.75/GB-month.
+It grows with the number of items (about 200 new ones a month here).
+
+### R2
+
+R2 bucket storage caches the raw feed files.
+Exact duplicates are not stored, but many publishers change a file on every fetch
+(a new `<lastBuildDate>`, different ads stitched in),
+so the cache gains about 3,000 files a month, averaging 260 KB each.
+Nothing deletes them, so the cache grows by about 0.8 GB a month.
+It is 13.2 GB (51,000 files) today,
+which averages 18.4 GB over the coming year: 221 GB-months at $0.015/GB-month.
+
+Each completed transcript also keeps the exact episode file it was made from (`pinned-audio/`),
+because publishers stitch different ads into each download, so the timestamps only hold for that file.
+That is roughly 60 MB per hour of audio.
+Four hours of transcripts a month add about 2.9 GB a year.
+
+Writing a new feed file is a Class A operation ($4.50/million),
+as are the parts of a transcription's multipart upload.
+Reads (Class B, $0.36/million) are rare: 33 in the measured month.
+Egress is free.
+
+### Queues
+
+Every feed refresh, summary and archive task is a queue message,
+and a delivered message costs 3 operations (write, read, delete) at $0.40/million.
+The measured month wrote 80,000 messages.
+Retries add a read each, and a task that keeps failing ends up on the dead-letter queue (another write and delete),
+so the total was 483,000 operations.
+
+### Durable Objects
+
+The playback queue lives in one SQLite-backed Durable Object.
+It saw about 90 requests and 15 seconds of activity in the month,
+and stores only a list of GUIDs, so it costs effectively nothing:
+$0.15/million requests and $12.50/million GB-s.
+
+### Workflows
+
+Transcription runs as a Workflow.
+Workflows are billed like Workers (requests and CPU time),
+plus steps ($0.80/100,000) and retained state ($0.20/GB-month).
+The one transcription in the measured month used under a second of CPU,
+so even a busy month costs fractions of a cent.
+The audio itself is in R2, and the AI work is billed under Workers AI.
+
+### Workers AI
+
+Workers AI bills in neurons, at $0.011 per 1,000.
+
+**Preview summaries**: an item whose description runs past 600 characters gets a short summary from Gemma 4,
+which costs about 11 neurons per summary.
+About 95 new items a month qualify,
+so that is 1,150 summaries and 12,900 neurons a year.
+The measured month spent 25,400 neurons on summaries, because it included backfilling older items.
+
+**Transcription**: Whisper (`whisper-large-v3-turbo`) costs about 49 neurons per audio minute,
+including the overlap between chunks.
+That makes **$0.032 per hour of audio**.
+The estimate assumes four hours a month, about what November saw.
+
+**Speaker labels** (optional, per transcript) send the whole episode to Deepgram Nova-3 at $0.0052 per audio minute.
+That is **$0.31 per hour of audio**, ten times the transcript itself.
+The optional line assumes every transcript has speaker labels.
+
+### Workers Logs
+
+Every request and task writes structured log lines,
+about 270,000 events a week, or 14 million a year.
+From December 2026, Workers Logs use Cloudflare Observability pricing:
+ingestion is $0.25/GB beyond the 50 GB a month included,
+and storage $0.10/GB-month beyond 10 GB-months, with 7 days' retention.
+The table assumes about 1 KB per event.
+
+### Access
+
+Cloudflare Access handles login in front of the Worker.
+It is free for up to 50 users.
