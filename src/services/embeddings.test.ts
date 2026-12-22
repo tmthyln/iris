@@ -233,12 +233,13 @@ describe('embedFeedItem with images', () => {
     })
 
     test('embeds the text alone when no picture can be had or used', async () => {
-        await seedComic(['gone', 'page', 'icon', 'big', 'down'].map(n => `<img src="/${n}.png">`).join('') + 'Words.')
+        await seedComic(['gone', 'page', 'icon', 'huge', 'big', 'down'].map(n => `<img src="/${n}.png">`).join('') + 'Words.')
         mockFetch(request => {
             switch (new URL(request.url).pathname) {
                 case '/gone.png': return new Response('', {status: 404})
                 case '/page.png': return new Response('<html>Not an image</html>')
                 case '/icon.png': return new Response(png(16, 16))
+                case '/huge.png': return new Response(png(19108, 11897))
                 case '/big.png': return new Response(new Uint8Array(6 * 1024 * 1024))
                 default: return Promise.reject(new Error('unreachable'))
             }

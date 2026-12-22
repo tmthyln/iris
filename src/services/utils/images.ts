@@ -19,6 +19,11 @@ export interface InlineImage {
 const MIN_IMAGE_PX = 32
 /** The model scales every picture down to the same few hundred tokens, so large ones only cost memory. */
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024
+/**
+ * The model answers a picture of too many pixels with an internal error, whatever its file size (169 million
+ * worked and 185 million didn't, 2026-12), which would fail the whole item on every try.
+ */
+const MAX_IMAGE_PIXELS = 160_000_000
 const IMAGE_TIMEOUT_MS = 15_000
 
 const IMG_TAG = /<img\b(?:"[^"]*"|'[^']*'|[^'">])*>/gi
@@ -104,11 +109,47 @@ function imageType(bytes: Buffer): string | null {
     return null
 }
 
-/** PNGs and GIFs state their size up front, and icons, spacers and equations are nearly always one of them. */
-function isTooSmall(bytes: Buffer, type: string) {
-    if (type === 'image/png' && bytes.length >= 24) return Math.min(bytes.readUInt32BE(16), bytes.readUInt32BE(20)) < MIN_IMAGE_PX
-    if (type === 'image/gif' && bytes.length >= 10) return Math.min(bytes.readUInt16LE(6), bytes.readUInt16LE(8)) < MIN_IMAGE_PX
-    return false
+/** A JPEG's size, from its frame header, which comes after any number of other segments (EXIF, colour profile). */
+function jpegSize(bytes: Buffer): [number, number] | null {
+    let at = 2
+    while (at + 9 <= bytes.length && bytes[at] === 0xff) {
+        const marker = bytes[at + 1]
+        if (marker === 0xff) {
+            at += 1 // padding
+            continue
+        }
+        // SOF0 to SOF15, without the three other segments numbered among them (DHT, JPG, DAC).
+        if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
+            return [bytes.readUInt16BE(at + 7), bytes.readUInt16BE(at + 5)]
+        }
+        at += 2 + bytes.readUInt16BE(at + 2)
+    }
+    return null
+}
+
+function webpSize(bytes: Buffer): [number, number] | null {
+    if (bytes.length < 30) return null
+    switch (bytes.toString('latin1', 12, 16)) {
+        case 'VP8X': return [bytes.readUIntLE(24, 3) + 1, bytes.readUIntLE(27, 3) + 1]
+        case 'VP8 ': return [bytes.readUInt16LE(26) & 0x3fff, bytes.readUInt16LE(28) & 0x3fff]
+        case 'VP8L': {
+            const bits = bytes.readUInt32LE(21)
+            return [(bits & 0x3fff) + 1, ((bits >>> 14) & 0x3fff) + 1]
+        }
+        default: return null
+    }
+}
+
+/** A picture's width and height as its file states them, or null where they can't be read. */
+function imageSize(bytes: Buffer, type: string): [number, number] | null {
+    if (type === 'image/png') return bytes.length >= 24 ? [bytes.readUInt32BE(16), bytes.readUInt32BE(20)] : null
+    if (type === 'image/gif') return bytes.length >= 10 ? [bytes.readUInt16LE(6), bytes.readUInt16LE(8)] : null
+    return type === 'image/jpeg' ? jpegSize(bytes) : webpSize(bytes)
+}
+
+/** Neither an icon nor more than the model takes. One whose size can't be read is given the benefit of the doubt. */
+function isUsableSize(size: [number, number] | null) {
+    return !size || (Math.min(...size) >= MIN_IMAGE_PX && size[0] * size[1] <= MAX_IMAGE_PIXELS)
 }
 
 async function readUpTo(response: Response, limit: number): Promise<Buffer | null> {
@@ -143,7 +184,7 @@ export async function loadImage(url: string): Promise<LoadedImage> {
         }
         const bytes = await readUpTo(response, MAX_IMAGE_BYTES)
         const type = bytes && imageType(bytes)
-        return bytes && type && !isTooSmall(bytes, type) ? {data: `data:${type};base64,${bytes.toString('base64')}`} : null
+        return bytes && type && isUsableSize(imageSize(bytes, type)) ? {data: `data:${type};base64,${bytes.toString('base64')}`} : null
     } catch {
         return null
     }
@@ -152,6 +193,40 @@ export async function loadImage(url: string): Promise<LoadedImage> {
 if (import.meta.vitest) {
     const {describe, expect, it} = import.meta.vitest
     const base = 'https://blog.example/posts/1'
+
+    describe('imageSize', () => {
+        const read = (bytes: Buffer) => imageSize(bytes, imageType(bytes)!)
+        const webp = (format: string, data: number[]) =>
+            Buffer.concat([Buffer.from(`RIFF\0\0\0\0WEBP${format}\0\0\0\0`, 'latin1'), Buffer.from(data)])
+
+        it('reads the size from each format', () => {
+            const png = Buffer.alloc(24)
+            png.write('\x89PNG', 'latin1')
+            png.writeUInt32BE(19108, 16)
+            png.writeUInt32BE(11897, 20)
+            expect(read(png)).toEqual([19108, 11897])
+            expect(read(Buffer.from('GIF89a\x40\x01\xf0\x00', 'latin1'))).toEqual([320, 240])
+            // An EXIF segment and a Huffman table (0xc4) stand before the frame header.
+            expect(read(Buffer.from([
+                0xff, 0xd8, 0xff, 0xe1, 0, 4, 1, 2, 0xff, 0xc4, 0, 3, 9, 0xff, 0xff, 0xc2, 0, 17, 8, 0, 240, 1, 64, 3,
+            ]))).toEqual([320, 240])
+            expect(read(webp('VP8X', [0, 0, 0, 0, 0x3f, 1, 0, 0xef, 0, 0]))).toEqual([320, 240])
+            expect(read(webp('VP8 ', [0, 0, 0, 0x9d, 1, 0x2a, 0x40, 1, 0xf0, 0]))).toEqual([320, 240])
+            expect(read(webp('VP8L', [0x2f, 0x3f, 0xc1, 0x3b, 0, 0, 0, 0, 0, 0]))).toEqual([320, 240])
+        })
+
+        it('answers null for a file cut short', () => {
+            expect(read(Buffer.from([0xff, 0xd8, 0xff, 0xe1, 0xff, 0xff, 0, 0, 0, 0, 0, 0]))).toBeNull()
+            expect(read(webp('VP8X', [0]))).toBeNull()
+        })
+
+        it('leaves out icons and pictures too large for the model', () => {
+            expect(isUsableSize([19108, 11897])).toBe(false)
+            expect(isUsableSize([600, 16])).toBe(false)
+            expect(isUsableSize([12000, 12000])).toBe(true)
+            expect(isUsableSize(null)).toBe(true)
+        })
+    })
 
     describe('textWithImages', () => {
         it('puts alt and title text where the image stands', () => {
