@@ -200,6 +200,7 @@ describe('getFeeds', () => {
         const feeds = await getFeeds(db)
         expect(feeds[0]).toBeInstanceOf(ServerFeed)
         expect(guids(feeds)).toEqual(['active'])
+        expect(guids(await getFeeds(db, {includeArchived: true})).sort()).toEqual(['active', 'inactive'])
     })
 
     test('reports has_unread from the feed items', async () => {

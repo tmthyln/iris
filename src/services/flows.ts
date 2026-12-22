@@ -53,13 +53,19 @@ export function classifyFeedItem(args: {
     return 'skip'
 }
 
-export async function refreshFeed(feedGuid: string, env: Env, ctx?: ExecutionContext) {
+/**
+ * Read a feed's sources and store what is new. An archived feed is left alone,
+ * also when its task was queued before it was archived. The first successful
+ * read of each source after it was restored notifies about nothing: that can be
+ * a year of posts. `backfillGaps` off leaves gaps to a backfill the caller starts.
+ */
+export async function refreshFeed(feedGuid: string, env: Env, ctx?: ExecutionContext, {backfillGaps = true} = {}) {
     const db = env.DB
     const cache_bucket = env.RSS_CACHE_BUCKET
     const feed = await ServerFeed.get(db, feedGuid)
     const feedSources = await getUpdatableFeedSources(db, feedGuid)
 
-    if (!feed) {
+    if (!feed?.active) {
         return
     }
 
@@ -89,6 +95,7 @@ export async function refreshFeed(feedGuid: string, env: Env, ctx?: ExecutionCon
         // Our clock, not the response's Date header: a CDN-cached response
         // carries the time the origin produced it, possibly hours ago.
         const fetchedAt = new Date()
+        const catchingUp = feed.restored_at !== null && feedSource.last_fetched < feed.restored_at
         feedSource.last_fetched = fetchedAt
         const isMetadataSource = !metadataSourceAnswered
         metadataSourceAnswered = true
@@ -160,7 +167,7 @@ export async function refreshFeed(feedGuid: string, env: Env, ctx?: ExecutionCon
 
         // The feed lists nothing from before the last refresh: posts from
         // in between, if any, have already dropped off it.
-        if (missedSome) {
+        if (missedSome && backfillGaps) {
             log.info('A refresh found a gap in the feed; starting a backfill', {feedGuid, from: lastCovered, to: feedFile.covers_from})
             await enqueueTasks(env.FEED_PROCESSING_QUEUE, [{type: 'plan-feed-archives', feedGuid}])
         }
@@ -176,7 +183,7 @@ export async function refreshFeed(feedGuid: string, env: Env, ctx?: ExecutionCon
             }
         }
 
-        if (!feed.notify_enabled) continue
+        if (!feed.notify_enabled || catchingUp) continue
 
         const notifiable = classified.filter(c => c.kind !== 'skip')
         if (notifiable.length === 0) continue

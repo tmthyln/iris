@@ -23,6 +23,7 @@ async function seed() {
     await seedFeed({guid: 'blog', type: 'blog', categories: 'Tech, News'})
     await seedFeed({guid: 'pod', type: 'podcast', categories: 'Technology,TECH'})
     await seedFeed({guid: 'plain', type: 'blog', categories: ''})
+    await seedFeed({guid: 'archived', type: 'blog', categories: 'News', active: false})
     let n = 0
     const item = (feed: string, guid: string, overrides = {}) => seedFeedItem(feed, {guid, date: dateAt(n++), ...overrides})
     await item('blog', 'blog-fresh-1')
@@ -34,6 +35,7 @@ async function seed() {
     await item('pod', 'pod-done', {finished: true, progress: 1})
     await item('plain', 'plain-fresh')
     await item('plain', 'plain-undated', {date: null})
+    await item('archived', 'archived-fresh')
 }
 
 /** Every page of the server's answer. */

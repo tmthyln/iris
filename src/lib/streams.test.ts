@@ -43,8 +43,8 @@ describe('readStatus', () => {
 })
 
 describe('matchesFilter', () => {
-    const podcast = {type: 'podcast', categories: ['Technology', 'News']}
-    const blog = {type: 'blog', categories: ['Tech']}
+    const podcast = {active: true, type: 'podcast', categories: ['Technology', 'News']}
+    const blog = {active: true, type: 'blog', categories: ['Tech']}
     const fresh = {finished: false, progress: 0}
 
     it('checks status, queue, feed type and categories together', () => {
@@ -60,6 +60,10 @@ describe('matchesFilter', () => {
         const filter = builtinStream('unread')!.filter
         expect(matchesFilter(fresh, filter, {feed: blog, isQueued: false})).toBe(true)
         expect(matchesFilter(fresh, filter, {feed: blog, isQueued: true})).toBe(false)
+    })
+
+    it('leaves out an archived feed\'s items, whatever the filter', () => {
+        expect(matchesFilter(fresh, {v: 1}, {feed: {...blog, active: false}, isQueued: false})).toBe(false)
     })
 
     it('counts the feed\'s fields as matching while the feed is not known', () => {

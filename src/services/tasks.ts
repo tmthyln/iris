@@ -21,7 +21,8 @@ const RETRY_MAX_DELAY_SEC = 15 * 60
 export async function runTask(task: FeedProcessingTask, env: Env, ctx?: ExecutionContext): Promise<void> {
     switch (task.type) {
         case 'refresh-feed':
-            await refreshFeed(task.feedGuid, env, ctx)
+            await refreshFeed(task.feedGuid, env, ctx, {backfillGaps: !task.thenBackfill})
+            if (task.thenBackfill) await enqueueTasks(env.FEED_PROCESSING_QUEUE, [{type: 'plan-feed-archives', feedGuid: task.feedGuid}])
             return
         case 'plan-feed-archives':
             await planFeedArchives(task.feedGuid, env, task.measured)

@@ -47,6 +47,17 @@ async function lookUp({wrapper}: Awaited<ReturnType<typeof mountSources>>, resul
     return wrapper.find('.found')
 }
 
+describe('an archived feed', () => {
+    it('shows its addresses as paused, with nothing to search or change', async () => {
+        const {wrapper, button} = await mountSources({feed: makeFeed({active: false}), coverage: makeCoverage({complete: false})})
+        expect(wrapper.text()).toContain('This feed is archived')
+        expect(wrapper.find('.state').text()).toBe('Paused')
+        expect(wrapper.find('form').exists()).toBe(false)
+        expect(wrapper.findAll('button').map(b => b.text()).filter(Boolean)).toEqual(['Done'])
+        expect(button('Stop checking')).toBeUndefined()
+    })
+})
+
 describe('history', () => {
     it('says how far back the feed is known, and which gaps are long enough to matter', async () => {
         const {wrapper} = await mountSources({coverage: makeCoverage({gaps: [

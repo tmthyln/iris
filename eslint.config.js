@@ -14,6 +14,8 @@ export default defineConfig([
         ".wrangler/",
         ".tsbuild/",
         "coverage/",
+        "test-results/",
+        "playwright-report/",
         "public/",
         // Claude Code session worktrees are separate checkouts with their own tsconfigs.
         ".claude/",

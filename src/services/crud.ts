@@ -77,7 +77,8 @@ export async function searchFeedItems(db: D1Database, query: string, options: Se
  * Read-only queries
  *****************************************************************************/
 
-export async function getFeeds(db: D1Database) {
+/** The active feeds; the archived ones too (`active` false) with `includeArchived`. */
+export async function getFeeds(db: D1Database, {includeArchived = false} = {}) {
     const { results } = await db
         // Correlated subqueries, each answered from an index, rather than a
         // join and GROUP BY that read every item (#217). Newest item first;
@@ -87,7 +88,7 @@ export async function getFeeds(db: D1Database) {
                    EXISTS(SELECT 1 FROM feed_item WHERE feed_item.source_feed = feed.guid AND feed_item.finished = FALSE) AS has_unread,
                    EXISTS(SELECT 1 FROM feed_source WHERE referenced_feed = feed.guid AND kind <> 'live') AS has_archives
             FROM feed
-            WHERE feed.active = TRUE
+            ${includeArchived ? '' : 'WHERE feed.active = TRUE'}
             ORDER BY (SELECT MAX(feed_item.date) FROM feed_item WHERE feed_item.source_feed = feed.guid) DESC`)
         .all<RawFeed>()
 
@@ -662,6 +663,8 @@ export interface UpdateFeedPatch {
     categories?: string[]
     alias?: string
     notify_enabled?: boolean
+    /** False archives the feed. */
+    active?: boolean
 }
 
 /** Applies the user-editable fields of a feed; fields left undefined are untouched. */
@@ -670,7 +673,17 @@ export async function updateFeed(db: D1Database, feedGuid: string, patch: Update
     if (patch.categories !== undefined) columns.push(['categories', patch.categories.join(',')])
     if (patch.alias !== undefined) columns.push(['alias', patch.alias])
     if (patch.notify_enabled !== undefined) columns.push(['notify_enabled', patch.notify_enabled ? 1 : 0])
+    if (patch.active !== undefined) columns.push(['active', patch.active ? 1 : 0])
     await updateRow(db, 'feed', feedGuid, columns)
+}
+
+/** Make an archived feed active again; false when it isn't archived (or doesn't exist). */
+export async function restoreArchivedFeed(db: D1Database, feedGuid: string, at: Date) {
+    const {meta} = await db
+        .prepare('UPDATE feed SET active = TRUE, restored_at = ? WHERE guid = ? AND active = FALSE')
+        .bind(at.toISOString(), feedGuid)
+        .run()
+    return meta.changes > 0
 }
 
 export interface UpdateFeedItemPatch {

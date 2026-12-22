@@ -50,6 +50,7 @@
     "src/service.ts",
     "src/service.test.ts",
     "src/services/**/*.ts",
-    "src/lib/**/*.ts"
+    "src/lib/**/*.ts",
+    "e2e/worker.ts"
   ]
 }

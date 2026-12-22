@@ -225,7 +225,10 @@ const alreadyHere = ({known, posts}: {known: number, posts: number}) =>
               </ul>
             </details>
 
-            <p v-if="searching" class="searching" role="status">
+            <p v-if="!feed.active" class="has-text-grey">
+              This feed is archived, so nothing is read from its addresses. Restore it to check or change them.
+            </p>
+            <p v-else-if="searching" class="searching" role="status">
               <span class="loader" aria-hidden="true" />
               <span>Searching the publisher's older pages and the Wayback Machine. It can take an hour or more, and goes on when you close this.</span>
             </p>
@@ -253,7 +256,7 @@ const alreadyHere = ({known, posts}: {known: number, posts: number}) =>
                   target="_blank"
                   rel="noopener noreferrer"
                 >{{ address.url }}</a>
-                <span class="state" :class="{'is-checked': address.active}">{{ address.active ? 'Checked hourly' : 'Former address' }}</span>
+                <span class="state" :class="{'is-checked': address.active && feed.active}">{{ !address.active ? 'Former address' : feed.active ? 'Checked hourly' : 'Paused' }}</span>
               </div>
               <ul class="facts">
                 <li v-for="fact in facts(address)" :key="fact">
@@ -282,7 +285,7 @@ const alreadyHere = ({known, posts}: {known: number, posts: number}) =>
                   </button>
                 </div>
               </div>
-              <div v-else class="buttons are-small address-actions">
+              <div v-else-if="feed.active" class="buttons are-small address-actions">
                 <button
                   type="button"
                   class="button"
@@ -312,107 +315,109 @@ const alreadyHere = ({known, posts}: {known: number, posts: number}) =>
               </div>
             </li>
           </ul>
-          <p v-if="activeCount === 0" class="help is-warning">
+          <p v-if="feed.active && activeCount === 0" class="help is-warning">
             No address is checked, so new {{ noun }}s won't show up.
           </p>
 
-          <h3 class="section-title">
-            Add an address
-          </h3>
-          <form novalidate @submit.prevent="lookUp">
-            <div class="field has-addons mb-1">
-              <div class="control is-expanded">
-                <input
-                  v-model="newUrl"
-                  class="input"
-                  type="url"
-                  inputmode="url"
-                  placeholder="https://example.com/feed"
-                  aria-label="Address of the feed"
-                  autocomplete="off"
-                  autocapitalize="off"
-                  spellcheck="false"
-                >
+          <template v-if="feed.active">
+            <h3 class="section-title">
+              Add an address
+            </h3>
+            <form novalidate @submit.prevent="lookUp">
+              <div class="field has-addons mb-1">
+                <div class="control is-expanded">
+                  <input
+                    v-model="newUrl"
+                    class="input"
+                    type="url"
+                    inputmode="url"
+                    placeholder="https://example.com/feed"
+                    aria-label="Address of the feed"
+                    autocomplete="off"
+                    autocapitalize="off"
+                    spellcheck="false"
+                  >
+                </div>
+                <div class="control">
+                  <button
+                    type="submit"
+                    class="button"
+                    :class="{'is-loading': busy === 'lookup'}"
+                    :disabled="!newUrl.trim()"
+                  >
+                    Look up
+                  </button>
+                </div>
               </div>
-              <div class="control">
-                <button
-                  type="submit"
-                  class="button"
-                  :class="{'is-loading': busy === 'lookup'}"
-                  :disabled="!newUrl.trim()"
-                >
-                  Look up
-                </button>
-              </div>
+              <p class="help">
+                Where this feed has moved to, or where it used to be: the Wayback Machine may have older {{ noun }}s from there.
+              </p>
+            </form>
+
+            <div
+              v-if="found && verdict"
+              ref="foundBox"
+              class="found"
+              aria-live="polite"
+            >
+              <p v-if="found.url !== newUrl.trim()" class="address-url">
+                {{ found.url }}
+              </p>
+              <dl>
+                <dt>Now</dt>
+                <dd v-if="found.live">
+                  <strong>{{ found.live.title || 'A feed without a title' }}</strong>, with {{ plural(found.live.posts, noun) }}<template v-if="found.live.oldest && found.live.newest">
+                    from {{ formatDay(found.live.oldest) }} to {{ formatDay(found.live.newest) }}
+                  </template>.
+                  This feed already has {{ alreadyHere(found.live) }}.
+                </dd>
+                <dd v-else>
+                  {{ found.live_error }}
+                </dd>
+                <dt>Wayback Machine</dt>
+                <dd v-if="found.archive">
+                  {{ plural(found.archive.captures, 'snapshot') }}, {{ formatDay(found.archive.from) }} to {{ formatDay(found.archive.to) }}.
+                  <template v-if="found.archive.sample">
+                    The one from {{ formatDay(found.archive.sample.captured_at) }} is <strong>{{ found.archive.sample.title || 'a feed without a title' }}</strong>, with {{ plural(found.archive.sample.posts, noun) }}; this feed already has {{ alreadyHere(found.archive.sample) }}.
+                  </template>
+                </dd>
+                <dd v-else>
+                  {{ found.archive_error ?? 'No snapshots of this address.' }}
+                </dd>
+              </dl>
+
+              <p v-if="verdict === 'used'" class="verdict">
+                {{ found.used_by?.guid === feed.guid ? 'This feed already has this address.' : `This address belongs to another feed: ${found.used_by?.title}.` }}
+              </p>
+              <p v-else-if="verdict === 'nothing'" class="verdict">
+                There is nothing here to read.
+              </p>
+              <template v-else>
+                <p v-if="verdict === 'same'" class="verdict has-text-success">
+                  <span class="material-symbols-outlined" aria-hidden="true">check_circle</span>
+                  It has {{ noun }}s this feed has, so it looks like the same one.
+                </p>
+                <p v-else class="verdict has-text-warning">
+                  <span class="material-symbols-outlined" aria-hidden="true">warning</span>
+                  {{ verdict === 'other'
+                    ? `None of the ${noun}s found are in this feed, so it may be a different one. Once added, its ${noun}s can't be told apart from this feed's.`
+                    : `The ${noun}s there couldn't be read, so check that it is the same feed.` }}
+                </p>
+                <div class="buttons are-small">
+                  <button
+                    v-for="(way, i) in waysToAdd"
+                    :key="way.label"
+                    type="button"
+                    class="button"
+                    :class="{'is-success': i === 0, 'is-loading': busy === way.busy}"
+                    @click="add(way.active)"
+                  >
+                    {{ way.label }}
+                  </button>
+                </div>
+              </template>
             </div>
-            <p class="help">
-              Where this feed has moved to, or where it used to be: the Wayback Machine may have older {{ noun }}s from there.
-            </p>
-          </form>
-
-          <div
-            v-if="found && verdict"
-            ref="foundBox"
-            class="found"
-            aria-live="polite"
-          >
-            <p v-if="found.url !== newUrl.trim()" class="address-url">
-              {{ found.url }}
-            </p>
-            <dl>
-              <dt>Now</dt>
-              <dd v-if="found.live">
-                <strong>{{ found.live.title || 'A feed without a title' }}</strong>, with {{ plural(found.live.posts, noun) }}<template v-if="found.live.oldest && found.live.newest">
-                  from {{ formatDay(found.live.oldest) }} to {{ formatDay(found.live.newest) }}
-                </template>.
-                This feed already has {{ alreadyHere(found.live) }}.
-              </dd>
-              <dd v-else>
-                {{ found.live_error }}
-              </dd>
-              <dt>Wayback Machine</dt>
-              <dd v-if="found.archive">
-                {{ plural(found.archive.captures, 'snapshot') }}, {{ formatDay(found.archive.from) }} to {{ formatDay(found.archive.to) }}.
-                <template v-if="found.archive.sample">
-                  The one from {{ formatDay(found.archive.sample.captured_at) }} is <strong>{{ found.archive.sample.title || 'a feed without a title' }}</strong>, with {{ plural(found.archive.sample.posts, noun) }}; this feed already has {{ alreadyHere(found.archive.sample) }}.
-                </template>
-              </dd>
-              <dd v-else>
-                {{ found.archive_error ?? 'No snapshots of this address.' }}
-              </dd>
-            </dl>
-
-            <p v-if="verdict === 'used'" class="verdict">
-              {{ found.used_by?.guid === feed.guid ? 'This feed already has this address.' : `This address belongs to another feed: ${found.used_by?.title}.` }}
-            </p>
-            <p v-else-if="verdict === 'nothing'" class="verdict">
-              There is nothing here to read.
-            </p>
-            <template v-else>
-              <p v-if="verdict === 'same'" class="verdict has-text-success">
-                <span class="material-symbols-outlined" aria-hidden="true">check_circle</span>
-                It has {{ noun }}s this feed has, so it looks like the same one.
-              </p>
-              <p v-else class="verdict has-text-warning">
-                <span class="material-symbols-outlined" aria-hidden="true">warning</span>
-                {{ verdict === 'other'
-                  ? `None of the ${noun}s found are in this feed, so it may be a different one. Once added, its ${noun}s can't be told apart from this feed's.`
-                  : `The ${noun}s there couldn't be read, so check that it is the same feed.` }}
-              </p>
-              <div class="buttons are-small">
-                <button
-                  v-for="(way, i) in waysToAdd"
-                  :key="way.label"
-                  type="button"
-                  class="button"
-                  :class="{'is-success': i === 0, 'is-loading': busy === way.busy}"
-                  @click="add(way.active)"
-                >
-                  {{ way.label }}
-                </button>
-              </div>
-            </template>
-          </div>
+          </template>
         </template>
       </section>
 

@@ -28,6 +28,7 @@ import {
     setAddressActive,
     setPrimaryAddress,
     getFeeds,
+    restoreArchivedFeed,
     getBookmarkedFeedItems,
     getChangedFeedItems,
     getLatestItemVersion,
@@ -187,9 +188,24 @@ async function dispatchAfterAddressChange(env: Env, feedGuid: string, refresh: b
     await env.FEED_PROCESSING_QUEUE.send(traced({type: 'plan-feed-archives', feedGuid} satisfies PlanFeedArchivesTask))
 }
 
+/**
+ * Take a feed out of the archive (a no-op when it isn't in it), and fetch what
+ * it posted meanwhile. Archived again when that can't be queued, so trying
+ * again does all of it.
+ */
+async function restoreFeed(env: Env, feedGuid: string) {
+    if (!await restoreArchivedFeed(env.DB, feedGuid, new Date())) return
+    try {
+        await dispatchTasks(env, [{type: 'refresh-feed', feedGuid, thenBackfill: true}])
+    } catch (error) {
+        await updateFeed(env.DB, feedGuid, {active: false})
+        throw error
+    }
+}
+
 const feedRoutes = new Hono<Bindings>()
     .get('/feed', async (c) => {
-        const feeds = await getFeeds(c.env.DB)
+        const feeds = await getFeeds(c.env.DB, {includeArchived: true})
 
         return c.json(feeds.map(feed => toClientFeed(feed)), 200)
     })
@@ -197,7 +213,7 @@ const feedRoutes = new Hono<Bindings>()
         const db = c.env.DB;
         const cache_bucket = c.env.RSS_CACHE_BUCKET;
         const queue = c.env.FEED_PROCESSING_QUEUE;
-        const {url: inputUrl} = c.req.valid('json')
+        const {url: inputUrl, restore_archived: restoreArchived} = c.req.valid('json')
 
         // fetch live content from input url
         const fetchResult = await fetchRssFile(inputUrl)
@@ -215,6 +231,13 @@ const feedRoutes = new Hono<Bindings>()
         // look up feed source by URL,
         const existingFeedSource = await ServerFeedSource.get(db, metadata.requestUrl)
         if (existingFeedSource) {
+            const existing = await ServerFeed.get(db, existingFeedSource.referenced_feed)
+            if (existing && !existing.active) {
+                if (!restoreArchived) return c.json({message: 'Feed is archived.'}, 200)
+                await restoreFeed(c.env, existing.guid)
+                return c.json({message: 'Feed was archived, restoring feed...'}, 202)
+            }
+
             await queue.send(traced({
                 type: 'refresh-feed',
                 feedGuid: existingFeedSource.referenced_feed,
@@ -230,6 +253,8 @@ const feedRoutes = new Hono<Bindings>()
 
         // extract feed info and feed items
         const {channel, items} = parseRssText(content)
+        const knownFeed = await ServerFeed.get(db, channel.guid)
+        if (knownFeed && !knownFeed.active && !restoreArchived) return c.json({message: 'Feed is archived.'}, 200)
 
         // look up feed file by hash
         // NOTE: when the content matches a file already stored, this records a
@@ -246,8 +271,7 @@ const feedRoutes = new Hono<Bindings>()
         }
 
         // resolve feed
-        const feed = await ServerFeed.get(db, channel.guid)
-            ?? await createFeed(channel, fetchResult, inputUrl).persistTo(db)
+        const feed = knownFeed ?? await createFeed(channel, fetchResult, inputUrl).persistTo(db)
 
         // new feed source
         const feedSource = createFeedSource(feed, channel, fetchResult)
@@ -264,6 +288,12 @@ const feedRoutes = new Hono<Bindings>()
         if (stored.some(({status}) => status === 'rejected')) feedFile.covers_from = null
         await feedFile.persistTo(db, cache_bucket)
         await updateFeedUpdateFrequency(db, feed.guid)
+
+        // adding an archived feed again (by another URL) restores it
+        if (!feed.active) {
+            await restoreFeed(c.env, feed.guid)
+            return c.json({message: 'Feed was archived, restoring feed...'}, 202)
+        }
 
         await queue.send(traced({
             type: 'plan-feed-archives',
@@ -354,7 +384,10 @@ const feedRoutes = new Hono<Bindings>()
         return c.json({items: await listFeedAddresses(db, feedGuid)}, 200)
     })
     .patch('/feed/:guid', jsonBody(FeedPatchSchema, {entity: 'feed'}), async (c) => {
-        await updateFeed(c.env.DB, c.req.param('guid'), c.req.valid('json'))
+        const feedGuid = c.req.param('guid')
+        const {active, ...patch} = c.req.valid('json')
+        await updateFeed(c.env.DB, feedGuid, active === false ? {...patch, active} : patch)
+        if (active) await restoreFeed(c.env, feedGuid)
         return c.body(null, 200)
     })
     .get('/feed/:guid/feeditem', queryParams(FeedItemsQuerySchema.refine(validCursor, 'Invalid cursor')), async (c) => {
@@ -704,6 +737,7 @@ const commandRoutes = new Hono<Bindings>()
 
         const feed = await ServerFeed.get(db, feedGuid)
         if (!feed) return apiError(c, 404, `No feed found with guid: ${feedGuid}`)
+        if (!feed.active) return apiError(c, 409, 'This feed is archived. Restore it first.')
 
         await c.env.FEED_PROCESSING_QUEUE.send(traced({
             type: 'refresh-feed',
@@ -718,6 +752,7 @@ const commandRoutes = new Hono<Bindings>()
 
         const feed = await ServerFeed.get(db, feedGuid)
         if (!feed) return apiError(c, 404, `No feed found with guid: ${feedGuid}`)
+        if (!feed.active) return apiError(c, 409, 'This feed is archived. Restore it first.')
 
         await c.env.FEED_PROCESSING_QUEUE.send(traced({
             type: 'plan-feed-archives',

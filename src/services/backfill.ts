@@ -76,7 +76,7 @@ const isRefusal = (status: number) => status === 429 || status === 503
 export async function planFeedArchives(feedGuid: string, env: Env, measured = false) {
     const db = env.DB
     const feed = await ServerFeed.get(db, feedGuid)
-    if (!feed) return
+    if (!feed?.active) return  // archived feeds are left alone
 
     const {covers_from} = await getFeedCoverage(db, feedGuid)
     if (!measured && await nextUnmeasuredFile(db, feedGuid, {before: covers_from ? new Date(covers_from) : null})) {
@@ -270,7 +270,7 @@ export async function fetchFeedPage(task: FetchFeedPageTask, env: Env) {
     const db = env.DB
     const {feedGuid, feedSourceUrl, rest, page} = task
     const feed = await ServerFeed.get(db, feedGuid)
-    if (!feed) return
+    if (!feed?.active) return  // archived meanwhile: restoring it starts a new backfill
     if (!await isFeedAddress(db, feedGuid, feedSourceUrl)) return startNextAddress(env, feedGuid, rest)  // removed meanwhile
 
     const sourceUrl = pagesSourceUrl(feedSourceUrl)
@@ -366,7 +366,10 @@ export async function fillFeedGap(task: FillFeedGapTask, env: Env) {
     const db = env.DB
     const {feedGuid, feedSourceUrl, rest} = task
     const feed = await ServerFeed.get(db, feedGuid)
-    if (!feed) return
+    if (!feed?.active) {  // archived meanwhile: restoring it starts a new backfill
+        if (task.captureList) await env.RSS_CACHE_BUCKET.delete(task.captureList)
+        return
+    }
     if (!await isFeedAddress(db, feedGuid, feedSourceUrl)) {  // removed meanwhile
         if (task.captureList) await env.RSS_CACHE_BUCKET.delete(task.captureList)
         return startNextAddress(env, feedGuid, rest)

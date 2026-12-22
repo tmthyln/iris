@@ -27,4 +27,6 @@ dist-ssr
 .wrangler
 .dev.vars
 coverage
+test-results
+playwright-report
 .tsbuild

@@ -418,6 +418,24 @@ describe('a feed with a former address', () => {
 })
 
 describe('a backfill', () => {
+    test('stops when the feed is archived, before it starts or in the middle', async () => {
+        const world = {now: 100, posts: range(1, 100), listed: 10, captures: range(1, 100)}
+        await subscribe()
+        const {calls} = serve(world)
+        await refresh()
+        const archive = () => db.prepare('UPDATE feed SET active = FALSE').run()
+
+        await backfill({onStep: task => 'captureList' in task && task.captureList ? archive() : undefined})
+        expect(requests(calls, 'id_/')).toBe(0)
+        expect(await storedDays()).toEqual(range(91, 100))
+        expect((await env.RSS_CACHE_BUCKET.list({prefix: 'capture-list/'})).objects).toEqual([])
+
+        const before = calls.length
+        expect(await backfill()).toBe(1)
+        await refresh()
+        expect(calls.length).toBe(before)
+    })
+
     test('measures files from before coverage was recorded first, so it only fetches what they lack', async () => {
         await subscribe()
         const {calls} = serve({now: 60, posts: range(1, 60), listed: 10, captures: range(1, 59)})

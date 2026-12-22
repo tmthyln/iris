@@ -54,6 +54,8 @@ export interface FilterableItem {
 
 /** What `matchesFilter` needs of the item's feed. */
 export interface FilterableFeed {
+    /** False when it is archived. */
+    active: boolean
     type: string
     categories: string[]
 }
@@ -67,11 +69,13 @@ export function readStatus(item: FilterableItem): ReadStatus {
  * Whether an item belongs in a stream, as it is now. `feed` is the item's
  * feed, null when it is not known yet (the feed list hasn't loaded): the
  * feed's fields then count as matching, so items don't flicker out and back.
+ * An archived feed's items are in no stream, whatever the filter.
  */
 export function matchesFilter(item: FilterableItem, filter: ItemFilter, {feed, isQueued}: {feed: FilterableFeed | null, isQueued: boolean}): boolean {
     if (filter.status && !filter.status.includes(readStatus(item))) return false
     if (filter.queued !== undefined && filter.queued !== isQueued) return false
     if (feed) {
+        if (!feed.active) return false
         if (filter.feedType && feed.type !== filter.feedType) return false
         if (filter.categories) {
             const own = new Set(feed.categories.map(c => c.trim().toLowerCase()))

@@ -73,6 +73,23 @@ describe('feed list', () => {
     })
 })
 
+describe('archived feeds', () => {
+    it('are listed in a section of their own, below the categories', async () => {
+        const {wrapper} = await mountPanel()
+        expect(wrapper.find('.archived').exists()).toBe(false)
+
+        const archived = makeFeed({title: 'Old Feed', categories: ['Tech'], active: false})
+        useFeedStore().feeds = [archived, makeFeed({categories: ['Tech']})]
+        await wrapper.vm.$nextTick()
+
+        expect(wrapper.findAll('.menu-label').slice(0, 2).map(label => label.text())).toEqual(['Tech', 'Archived (1)'])
+        const links = wrapper.findAll('a').filter(a => a.text() === 'Old Feed')
+        expect(links).toHaveLength(1)
+        expect(wrapper.find('.archived').element.contains(links[0].element)).toBe(true)
+        expect(wrapper.text()).not.toContain('No categories!')   // one is left
+    })
+})
+
 describe('downloads link', () => {
     it('shows the number of downloaded items when there are any', async () => {
         const {wrapper} = await mountPanel()

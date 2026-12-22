@@ -286,6 +286,7 @@ export interface RawFeed {
     link: string
     categories: string
     notify_enabled: number | boolean
+    restored_at?: string | null
     has_unread?: number | boolean
     has_archives?: number | boolean
 }
@@ -309,6 +310,8 @@ export class ServerFeed extends ServerEntity {
     link: string;
     categories: string[];
     notify_enabled: boolean;
+    /** When it was last taken out of the archive; written only by `restoreArchivedFeed`. */
+    restored_at: Date | null;
     has_unread: boolean;
     has_archives: boolean;
 
@@ -337,6 +340,7 @@ export class ServerFeed extends ServerEntity {
         this.link = data.link ?? ''
         this.categories = asStringList(data.categories)
         this.notify_enabled = asBoolean(data.notify_enabled ?? 0)
+        this.restored_at = data.restored_at ? new Date(data.restored_at) : null
         this.has_unread = asBoolean(data.has_unread ?? 0)
         this.has_archives = asBoolean(data.has_archives ?? 0)
     }

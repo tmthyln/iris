@@ -28,7 +28,7 @@ const downloadCount = computed(() => Object.keys(downloadStore.downloadedItems).
     <div v-else-if="feedStore.feedsLoadState === 'loaded' && feedStore.feeds.length === 0">
       No feeds! Add a feed to get started.
     </div>
-    <div v-else-if="feedStore.feeds.length > 0 && Object.keys(feedStore.feedsByCategory).length <= 1">
+    <div v-else-if="feedStore.activeFeeds.length > 0 && feedStore.allCategories.length === 0">
       No categories! Add a category on a feed to see them here.
     </div>
 
@@ -48,6 +48,19 @@ const downloadCount = computed(() => Object.keys(downloadStore.downloadedItems).
         </li>
       </ul>
     </template>
+
+    <details v-if="feedStore.archivedFeeds.length > 0" class="archived">
+      <summary class="menu-label">
+        Archived ({{ feedStore.archivedFeeds.length }})
+      </summary>
+      <ul class="menu-list">
+        <li v-for="feed in feedStore.archivedFeeds" :key="feed.guid">
+          <router-link :to="{name: 'subscription', params: {guid: feed.guid}}" class="has-text-grey">
+            {{ feed.alias || feed.title }}
+          </router-link>
+        </li>
+      </ul>
+    </details>
 
     <hr>
 
@@ -110,4 +123,11 @@ const downloadCount = computed(() => Object.keys(downloadStore.downloadedItems).
 </template>
 
 <style scoped>
+.archived {
+  margin-top: 1em;
+}
+
+.archived summary {
+  cursor: pointer;
+}
 </style>

@@ -62,6 +62,15 @@ describe('coversFrom', () => {
     })
 })
 
+describe('measureFeedCoverage', () => {
+    test('leaves an archived feed alone, also when its task was queued before', async () => {
+        await seedFeed({guid: 'archived', active: false})
+        const {env: testenv, queue} = testEnv()
+        await measureFeedCoverage('archived', testenv, {thenBackfill: true})
+        expect(queue.tasks()).toEqual([])
+    })
+})
+
 describe('getFeedCoverage', () => {
     test('answers no coverage for a feed without measured files', async () => {
         await seedFile(3, null)

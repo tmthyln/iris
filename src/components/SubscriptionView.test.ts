@@ -1,7 +1,7 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
 import client from '../client.ts'
 import {useFeedStore} from '../stores/feeds.ts'
-import {flushPromises, makeFeed, makeFullItem, ok, okPage, stubClient, mountApp} from '../testing/helpers.ts'
+import {err, flushPromises, makeFeed, makeFullItem, ok, okPage, stubClient, stubClientPending, mountApp} from '../testing/helpers.ts'
 import SubscriptionView from './SubscriptionView.vue'
 
 beforeEach(() => sessionStorage.clear())   // showFinished / sortAscending persist there
@@ -180,6 +180,54 @@ describe('feed actions', () => {
 
         expect(wrapper.find('.feed-sources').classes()).toContain('is-active')
         expect(vi.mocked(client.getFeedAddresses)).toHaveBeenCalledExactlyOnceWith(feed.guid)
+    })
+
+    it('archives the feed from the menu, and restores it from the notice', async () => {
+        stubClient('modifyFeed', ok(undefined))
+        const {wrapper, feed} = await mountSubscription()
+
+        await wrapper.find('[title="Feed actions"]').trigger('click')
+        await wrapper.findAll('.dropdown-item').find(a => a.text().includes('Archive Feed'))!.trigger('click')
+        await flushPromises()
+        expect(vi.mocked(client.modifyFeed)).toHaveBeenLastCalledWith(feed.guid, {active: false})
+        expect(wrapper.text()).toContain('This feed is archived.')
+        expect(wrapper.text()).not.toContain('Refresh Feed')
+
+        await wrapper.findAll('button').find(b => b.text() === 'Restore Feed')!.trigger('click')
+        await flushPromises()
+        expect(vi.mocked(client.modifyFeed)).toHaveBeenLastCalledWith(feed.guid, {active: true})
+        expect(wrapper.text()).not.toContain('This feed is archived.')
+    })
+
+    it('says so when the feed could not be archived', async () => {
+        stubClient('modifyFeed', err(null, 'Network unavailable'))
+        const {wrapper} = await mountSubscription()
+        await wrapper.findAll('.dropdown-item').find(a => a.text().includes('Archive Feed'))!.trigger('click')
+        await flushPromises()
+        expect(wrapper.find('[role="alert"]').text()).toBe("Couldn't archive this feed. Couldn't reach the server. Try again when you're online.")
+    })
+
+    it('says why the server refused a restore', async () => {
+        stubClient('modifyFeed', err(500, 'Queue unavailable'))
+        const {wrapper} = await mountSubscription({feed: makeFeed({active: false})})
+        await wrapper.findAll('button').find(b => b.text() === 'Restore Feed')!.trigger('click')
+        await flushPromises()
+        expect(wrapper.find('[role="alert"]').text()).toBe("Couldn't restore this feed. Queue unavailable")
+    })
+
+    it('does not carry a failure, or a request under way, over to the next feed', async () => {
+        const next = makeFeed()
+        const {wrapper} = await mountSubscription({moreFeeds: [next]})
+        const archive = () => wrapper.findAll('.dropdown-item').find(a => a.text().includes('Archive Feed'))!.trigger('click')
+        const {resolve} = stubClientPending('modifyFeed')
+        await archive()
+        expect(wrapper.find('[title="Feed actions"]').classes()).toContain('is-loading')
+
+        await wrapper.setProps({guid: next.guid})
+        expect(wrapper.find('[title="Feed actions"]').classes()).not.toContain('is-loading')
+        resolve(err(500, 'Too late'))
+        await flushPromises()
+        expect(wrapper.find('[role="alert"]').exists()).toBe(false)
     })
 
     it('toggles notifications for the feed', async () => {

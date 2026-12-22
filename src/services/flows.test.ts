@@ -278,6 +278,37 @@ describe('refreshFeed', () => {
         expect(await notifications()).toHaveLength(1)
     })
 
+    test('a restored feed catches up without notifications, however late its source answers', async () => {
+        const restored = new Date()
+        await seedFeed({guid: 'feed-a', notify_enabled: true})
+        await seedFeedSource('feed-a', {feed_url: SOURCE_URL, last_fetched: new Date(restored.getTime() - 1000)})
+        await db.prepare('UPDATE feed SET restored_at = ?').bind(restored.toISOString()).run()
+        const {env: testEnvironment} = testEnv()
+
+        // The refresh of the restore fails; a later, ordinary one catches up.
+        mockFetch({[SOURCE_URL]: () => new Response('', {status: 503})})
+        await refreshFeed('feed-a', testEnvironment)
+        vi.unstubAllGlobals()
+        mockFetch({[SOURCE_URL]: rssResponse([{guid: 'ep-1', title: 'Episode 1', pubDate: pubDate(1)}])})
+        await refreshFeed('feed-a', testEnvironment)
+        expect(await countRows('feed_item')).toBe(1)
+        expect(await notifications()).toEqual([])
+
+        // From then on it notifies as usual.
+        vi.unstubAllGlobals()
+        mockFetch({[SOURCE_URL]: rssResponse([{guid: 'ep-2', title: 'Episode 2', pubDate: pubDate(2)}, {guid: 'ep-1', title: 'Episode 1', pubDate: pubDate(1)}])})
+        await refreshFeed('feed-a', testEnvironment)
+        expect(await notifications()).toEqual([{type: 'new_item', feed_guid: 'feed-a', feed_item_guid: 'ep-2'}])
+    })
+
+    test('leaves an archived feed alone', async () => {
+        await seedFeed({guid: 'feed-a', active: false})
+        await seedFeedSource('feed-a', {feed_url: SOURCE_URL})
+        const {calls} = mockFetch({})
+        await refreshFeed('feed-a', testEnv().env)
+        expect(calls).toEqual([])
+    })
+
     test('with notifications enabled, classifies new, updated, unchanged, backfilled and undated items', async () => {
         await seedFeed({guid: 'feed-a', notify_enabled: true})
         await seedFeedSource('feed-a', {feed_url: SOURCE_URL})

@@ -38,6 +38,29 @@ function stubLists(unread: Item[], bookmarked: Item[] = [], next: {unread?: stri
 
 const guids = (items: {guid: string}[]) => items.map(i => i.guid)
 
+describe('an archived feed', () => {
+    it('has its items leave the stream at once, but not the bookmarks; restoring fetches the stream again', async () => {
+        const feed = makeFeed()
+        const item = makeFullItem({source_feed: feed.guid, bookmarked: true})
+        stubLists([item], [item])
+        stubClient('modifyFeed', ok(undefined))
+        const {lists} = await mountLists()
+        const store = useFeedStore()
+        store.feeds = [feed]
+        expect(guids(lists.unread.items.value)).toEqual([item.guid])
+
+        await store.setArchived(feed.guid, true)
+        expect(lists.unread.items.value).toEqual([])
+        expect(guids(lists.bookmarks.items.value)).toEqual([item.guid])
+
+        const missed = makeFullItem({source_feed: feed.guid})
+        stubLists([missed, item], [item])
+        await store.setArchived(feed.guid, false)
+        await flushPromises()
+        expect(guids(lists.unread.items.value)).toEqual([missed.guid, item.guid])
+    })
+})
+
 describe('the unread list', () => {
     it('loads the first page and shows its items, without their full content', async () => {
         const items = [makeFullItem(), makeFullItem()]

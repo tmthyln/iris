@@ -72,6 +72,7 @@ async function submitFeedURL() {
     await client.addFeed(feedUrl.value)
 
     closeFeedAdder()
+    void feedStore.reloadFeeds()
 }
 
 async function importOpml(event: Event) {
@@ -90,7 +91,7 @@ async function importOpml(event: Event) {
 
     for (let i = 0; i < feeds.length; i++) {
         opmlImportStatus.value = {current: i + 1, total: feeds.length, name: feeds[i].name}
-        await client.addFeed(feeds[i].url)
+        await client.addFeed(feeds[i].url, {restoreArchived: false})
     }
 
     opmlImportStatus.value = null
@@ -116,7 +117,7 @@ async function importOpml(event: Event) {
 
       <div class="is-flex subscriptions-list">
         <SubscriptionPreview
-          v-for="feed in feedStore.feeds.filter(f => f.has_unread)"
+          v-for="feed in feedStore.activeFeeds.filter(f => f.has_unread)"
           :key="feed.guid"
           :feed="feed"
           class="mr-4"
@@ -132,6 +133,9 @@ async function importOpml(event: Event) {
         </div>
         <div v-else-if="feedStore.feedsLoadState === 'loaded' && feedStore.feeds.length === 0">
           You aren't subscribed to any feeds! Add a feed to see them here.
+        </div>
+        <div v-else-if="feedStore.feeds.length > 0 && feedStore.activeFeeds.length === 0">
+          All your feeds are archived.
         </div>
       </div>
     </section>

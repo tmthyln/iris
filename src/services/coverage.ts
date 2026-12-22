@@ -42,7 +42,7 @@ const MAX_STALLS = 3
 export async function measureFeedCoverage(feedGuid: string, env: Env, {before, thenBackfill}: {before?: string, thenBackfill?: boolean} = {}) {
     const db = env.DB
     const feed = await ServerFeed.get(db, feedGuid)
-    if (!feed) return
+    if (!feed?.active) return  // archived feeds are left alone; restoring one measures it again
 
     let frontier = before ? new Date(before) : null
     let stalls = 0

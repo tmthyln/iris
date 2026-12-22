@@ -143,15 +143,16 @@ describe('GET /api/search', () => {
  *****************************************************************************/
 
 describe('GET /api/feed', () => {
-    test('lists active feeds as client feeds', async () => {
+    test('lists feeds as client feeds, the archived ones too', async () => {
         await seedFeed({guid: 'feed-a', input_url: 'https://secret', categories: 'x,y'})
         await seedFeed({guid: 'feed-b', active: false})
+        await seedFeedItem('feed-a', {guid: 'newest', date: dateAt(1), finished: true})
         const {env} = testEnv()
 
         const response = await app.request('/api/feed', {}, env)
         expect(response.status).toBe(200)
         const feeds = await read<Record<string, unknown>[]>(response)
-        expect(feeds.map(f => f.guid)).toEqual(['feed-a'])
+        expect(feeds.map(f => [f.guid, f.active])).toEqual([['feed-a', true], ['feed-b', false]])
         expect(feeds[0]).not.toHaveProperty('input_url')
         expect(feeds[0]).toMatchObject({categories: ['x', 'y'], has_unread: false, has_archives: false})
         expect(typeof feeds[0].last_updated).toBe('string')
@@ -221,6 +222,44 @@ describe('POST /api/feed', () => {
         const {env} = testEnv()
 
         await expectError(await json('/api/feed', 'POST', {url}, env), 502, 'Provided URL was not accessible.')
+    })
+
+    test('restores an archived feed when it is added again, by its URL or another', async () => {
+        const other = 'https://example.com/other'
+        await seedFeed({guid: 'feed-a', active: false})
+        await seedFeedSource('feed-a', {feed_url: url})
+        const answer = () => new Response(buildRss({title: 'Blog', guid: 'feed-a', items: []}), {headers: rssHeaders})
+        mockFetch(request => [url, other].includes(request.url) ? answer() : undefined)
+        const {env, queue} = testEnv()
+        const isActive = async () => (await db.prepare('SELECT active FROM feed WHERE guid = ?').bind('feed-a').first<{active: number}>())!.active
+
+        expect((await json('/api/feed', 'POST', {url}, env)).status).toBe(202)
+        expect(await isActive()).toBe(1)
+        const restore = {type: 'refresh-feed', feedGuid: 'feed-a', thenBackfill: true}
+        expect(queue.tasks()).toEqual([restore])
+
+        await json('/api/feed/feed-a', 'PATCH', {active: false}, env)
+        expect((await json('/api/feed', 'POST', {url: other}, env)).status).toBe(202)
+        expect(await isActive()).toBe(1)
+        expect(queue.tasks()).toEqual([restore, restore])
+    })
+
+    test('leaves an archived feed as it is when an import lists it', async () => {
+        const other = 'https://example.com/other'
+        await seedFeed({guid: 'feed-a', active: false})
+        await seedFeedSource('feed-a', {feed_url: url})
+        const answer = () => new Response(buildRss({title: 'Blog', guid: 'feed-a', items: []}), {headers: rssHeaders})
+        mockFetch(request => [url, other].includes(request.url) ? answer() : undefined)
+        const {env, queue} = testEnv()
+
+        for (const address of [url, other]) {
+            const response = await json('/api/feed', 'POST', {url: address, restore_archived: false}, env)
+            expect(response.status).toBe(200)
+            expect(await read<unknown>(response)).toEqual({message: 'Feed is archived.'})
+        }
+        expect((await db.prepare('SELECT active FROM feed').first<{active: number}>())!.active).toBe(0)
+        expect(await countRows('feed_source')).toBe(1)
+        expect(queue.tasks()).toEqual([])
     })
 
     test('refreshes an already-known feed source instead of re-importing it', async () => {
@@ -366,6 +405,52 @@ describe('PATCH /api/feed/:guid', () => {
         expect((await json('/api/feed/feed-a', 'PATCH', {alias: null, notify_enabled: false}, env)).status).toBe(200)
         expect(await db.prepare('SELECT categories, alias, notify_enabled FROM feed WHERE guid = ?').bind('feed-a').first())
             .toEqual({categories: 'a,b', alias: '', notify_enabled: 0})
+    })
+
+    test('archives a feed, keeping its items and sources, and restores it', async () => {
+        await seedFeed({guid: 'feed-a'})
+        await seedFeedSource('feed-a', {feed_url: 'https://example.com/feed'})
+        await seedFeedItem('feed-a', {guid: 'item-a'})
+        const {env, queue} = testEnv()
+        const isActive = async () => (await db.prepare('SELECT active FROM feed WHERE guid = ?').bind('feed-a').first<{active: number}>())!.active
+
+        await expectError(await json('/api/feed/feed-a', 'PATCH', {active: 'no'}, env), 422, 'active must be true or false')
+        expect((await json('/api/feed/feed-a', 'PATCH', {active: false}, env)).status).toBe(200)
+        expect(await isActive()).toBe(0)
+        expect(await countRows('feed_item')).toBe(1)
+        expect(await countRows('feed_source')).toBe(1)
+        await expectError(await app.request('/api/command/refresh-feed/feed-a', {method: 'POST'}, env), 409, 'This feed is archived. Restore it first.')
+        await expectError(await app.request('/api/command/plan-feed-archives/feed-a', {method: 'POST'}, env), 409, 'This feed is archived. Restore it first.')
+        expect(queue.tasks()).toEqual([])
+
+        expect((await json('/api/feed/feed-a', 'PATCH', {active: true}, env)).status).toBe(200)
+        expect(await isActive()).toBe(1)
+        const catchUp = [{type: 'refresh-feed', feedGuid: 'feed-a', thenBackfill: true}]
+        expect(queue.tasks()).toEqual(catchUp)
+
+        // One that isn't archived has nothing to catch up on.
+        await json('/api/feed/feed-a', 'PATCH', {active: true}, env)
+        expect(queue.tasks()).toEqual(catchUp)
+    })
+
+    test('a restore that could not be queued can be tried again', async () => {
+        vi.spyOn(console, 'error').mockImplementation(() => {})
+        await seedFeed({guid: 'feed-a', active: false})
+        const {env, queue} = testEnv()
+        queue.sendBatch.mockRejectedValueOnce(new Error('Queue unavailable'))
+
+        expect((await json('/api/feed/feed-a', 'PATCH', {active: true}, env)).status).toBe(500)
+        expect((await db.prepare('SELECT active FROM feed').first<{active: number}>())!.active).toBe(0)
+
+        expect((await json('/api/feed/feed-a', 'PATCH', {active: true}, env)).status).toBe(200)
+        expect(queue.tasks()).toHaveLength(1)
+    })
+
+    test('archives together with other changes', async () => {
+        await seedFeed({guid: 'feed-a'})
+        const {env} = testEnv()
+        await json('/api/feed/feed-a', 'PATCH', {active: false, alias: 'Old'}, env)
+        expect(await db.prepare('SELECT active, alias FROM feed').first()).toEqual({active: 0, alias: 'Old'})
     })
 })
 

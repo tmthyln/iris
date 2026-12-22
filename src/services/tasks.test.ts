@@ -1,7 +1,7 @@
 import {env} from 'cloudflare:workers'
 import {afterEach, describe, expect, test, vi} from 'vitest'
 import {dispatchTasks, enqueueTasks, retryDelaySeconds, runTask} from './tasks'
-import {fakeQueue, testEnv} from './testing/fixtures'
+import {fakeQueue, resetStorage, seedFeed, testEnv} from './testing/fixtures'
 import type {FeedProcessingTask, RefreshFeedTask} from './types'
 
 afterEach(() => {
@@ -15,6 +15,18 @@ describe('runTask', () => {
         await expect(runTask({type: 'unknown-task'} as unknown as FeedProcessingTask, env)).resolves.toBeUndefined()
 
         expect(warn).toHaveBeenCalledWith(expect.objectContaining({message: 'Ignoring queue task of unknown type', taskType: 'unknown-task'}))
+    })
+})
+
+describe('a restored feed\'s refresh', () => {
+    test('is followed by one backfill, also when nothing could be read', async () => {
+        await resetStorage()
+        await seedFeed({guid: 'feed-a'})
+        const {env: testenv, queue} = testEnv()
+
+        await runTask({type: 'refresh-feed', feedGuid: 'feed-a', thenBackfill: true}, testenv)
+
+        expect(queue.tasks()).toEqual([{type: 'plan-feed-archives', feedGuid: 'feed-a'}])
     })
 })
 

@@ -119,6 +119,33 @@ async function handleRefreshFeed() {
     menuOpen.value = false
 }
 
+const menuTrigger = ref<HTMLButtonElement>()
+/** What went wrong archiving or restoring the feed. */
+const archiveError = ref<string | null>(null)
+async function setArchived(archived: boolean) {
+    const {guid} = props
+    menuOpen.value = false
+    menuLoading.value = true
+    archiveError.value = null
+    const result = await feedStore.setArchived(guid, archived)
+    if (props.guid !== guid) return  // the page shows another feed by now
+    menuLoading.value = false
+    if (!result.ok) {
+        const reason = result.status === null ? "Couldn't reach the server. Try again when you're online." : result.error
+        archiveError.value = `Couldn't ${archived ? 'archive' : 'restore'} this feed. ${reason}`
+    }
+    // The button pressed is gone
+    await nextTick()
+    menuTrigger.value?.focus()
+}
+// The page is reused from one feed to the next
+watch(() => props.guid, () => {
+    menuOpen.value = false
+    menuLoading.value = false
+    archiveError.value = null
+})
+watch(() => feed.value?.active, () => { archiveError.value = null })
+
 const sourcesOpen = ref(false)
 function showSources() {
     sourcesOpen.value = true
@@ -225,11 +252,26 @@ useIntersectionObserver(loadMoreSentinel, ([entry]) => {
         </div>
       </div>
 
-      <div v-if="updateFrequency" class="mt-5">
+      <div
+        v-if="!feed.active"
+        role="status"
+        class="notification mt-5 py-3 px-4 is-flex is-align-items-center is-flex-wrap-wrap"
+        style="gap: 0.75rem"
+      >
+        <span>This feed is archived. It isn't checked for new {{ feed.type === 'podcast' ? 'episodes' : 'posts' }}, and its items don't show up in your streams.</span>
+        <button class="button is-small" :class="{'is-loading': menuLoading}" @click="setArchived(false)">
+          Restore Feed
+        </button>
+      </div>
+      <p v-if="archiveError" class="has-text-danger mt-4" role="alert">
+        {{ archiveError }}
+      </p>
+
+      <div v-if="feed.active && updateFrequency" class="mt-5">
         <em>Updates {{ updateFrequency }}.</em>
       </div>
 
-      <label class="mt-4 is-flex is-align-items-center" style="gap: 0.5rem; cursor: pointer; user-select: none;">
+      <label v-if="feed.active" class="mt-4 is-flex is-align-items-center" style="gap: 0.5rem; cursor: pointer; user-select: none;">
         <input
           type="checkbox"
           :checked="feed.notify_enabled"
@@ -262,25 +304,38 @@ useIntersectionObserver(loadMoreSentinel, ([entry]) => {
           </span>
           <div class="dropdown is-right" :class="{'is-active': menuOpen}">
             <div class="dropdown-trigger">
-              <span
+              <button
+                ref="menuTrigger"
+                type="button"
                 class="button icon py-4 is-outlined is-info"
                 :class="{'is-loading': menuLoading}"
                 title="Feed actions"
+                aria-label="Feed actions"
+                :aria-expanded="menuOpen"
                 @click="menuOpen = !menuOpen"
               >
-                <span class="material-symbols-outlined">more_horiz</span>
-              </span>
+                <span class="material-symbols-outlined" aria-hidden="true">more_horiz</span>
+              </button>
             </div>
-            <div class="dropdown-menu" role="menu">
+            <div class="dropdown-menu">
               <div class="dropdown-content">
-                <a class="dropdown-item" @click="handleRefreshFeed">
-                  <span class="material-symbols-outlined mr-2" style="vertical-align: middle; font-size: 1.2em;">refresh</span>
+                <button
+                  v-if="feed.active"
+                  type="button"
+                  class="dropdown-item"
+                  @click="handleRefreshFeed"
+                >
+                  <span class="material-symbols-outlined mr-2" aria-hidden="true" style="vertical-align: middle; font-size: 1.2em;">refresh</span>
                   Refresh Feed
-                </a>
-                <a class="dropdown-item" @click="showSources">
-                  <span class="material-symbols-outlined mr-2" style="vertical-align: middle; font-size: 1.2em;">history</span>
+                </button>
+                <button type="button" class="dropdown-item" @click="showSources">
+                  <span class="material-symbols-outlined mr-2" aria-hidden="true" style="vertical-align: middle; font-size: 1.2em;">history</span>
                   Sources and History…
-                </a>
+                </button>
+                <button type="button" class="dropdown-item" @click="setArchived(feed.active)">
+                  <span class="material-symbols-outlined mr-2" aria-hidden="true" style="vertical-align: middle; font-size: 1.2em;">{{ feed.active ? 'archive' : 'unarchive' }}</span>
+                  {{ feed.active ? 'Archive Feed' : 'Restore Feed' }}
+                </button>
               </div>
             </div>
           </div>

@@ -4,6 +4,8 @@ import type {TaskTrace} from './utils/log'
 export interface RefreshFeedTask {
     readonly type: 'refresh-feed'
     readonly feedGuid: string
+    /** Start a backfill afterwards, whatever came of it: the feed was just restored from the archive. */
+    readonly thenBackfill?: boolean
 }
 
 /** Start a backfill of the feed (see backfill.ts). `measured`: its older files have just been measured. */

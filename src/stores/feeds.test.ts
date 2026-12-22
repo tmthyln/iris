@@ -1,4 +1,5 @@
 import {resetCacheReady} from '@pinia/colada-plugin-cache-persister'
+import {useQueryCache} from '@pinia/colada'
 import {createPinia, setActivePinia} from 'pinia'
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
 import {createApp} from 'vue'
@@ -237,5 +238,72 @@ describe('single-feed actions', () => {
         resolve(err())
         expect(await call).toBe(false)
         expect(store.feeds[0].notify_enabled).toBe(false)  // rolled back
+    })
+})
+
+describe('archiving', () => {
+    it('keeps archived feeds apart from the categories, still found by GUID', () => {
+        const store = useFeedStore()
+        const active = makeFeed({categories: ['Tech']})
+        const b = makeFeed({title: 'B', categories: ['Tech', 'Old'], active: false})
+        const a = makeFeed({title: 'A', active: false})
+        store.feeds = [active, b, a]
+
+        expect(store.feedsByCategory).toEqual({Tech: [active]})
+        expect(store.allCategories).toEqual(['Tech'])
+        expect(store.archivedFeeds).toEqual([a, b])
+        expect(store.getFeedById(b.guid)).toEqual(b)
+    })
+
+    it('is not undone by a load of the feed list that was already under way', async () => {
+        const store = useFeedStore()
+        const feed = makeFeed()
+        await flushPromises()
+        store.feeds = [feed]
+        const early = stubClientPending('getFeeds')
+        void store.reloadFeeds()
+        await flushPromises()
+
+        stubClient('modifyFeed', ok(undefined))
+        stubClient('getFeeds', ok([{...feed, active: false}]))
+        await store.setArchived(feed.guid, true)
+        early.resolve(ok([feed]))   // answered before the change
+        await flushPromises()
+        expect(store.feeds.map(({active}) => active)).toEqual([false])
+        expect(store.feedsLoadState).toBe('loaded')
+    })
+
+    it('fetches the feed list again when the saved one is from before the last change', async () => {
+        const feed = makeFeed()
+        const cache = useQueryCache()
+        cache.setQueryData(['feeds'], [feed])   // as restored: the page closed before it was saved
+        cache.get(['feeds'])!.when = Date.now() - 500
+        localStorage.setItem('iris-feeds-changed-at', String(Date.now() - 100))
+        stubClient('getFeeds', ok([{...feed, active: false}]))
+
+        const store = useFeedStore()
+        await flushPromises()
+        expect(store.feeds.map(({active}) => active)).toEqual([false])
+    })
+
+    it('archives and restores only on success, reloading the streams after a restore', async () => {
+        const store = useFeedStore()
+        const invalidate = vi.spyOn(useQueryCache(), 'invalidateQueries')
+        const feed = makeFeed()
+        store.feeds = [feed]
+
+        stubClient('modifyFeed', err())
+        expect((await store.setArchived(feed.guid, true)).ok).toBe(false)
+        expect(store.feeds[0].active).toBe(true)
+
+        stubClient('modifyFeed', ok(undefined))
+        await store.setArchived(feed.guid, true)
+        expect(vi.mocked(client.modifyFeed)).toHaveBeenLastCalledWith(feed.guid, {active: false})
+        expect(store.feeds[0].active).toBe(false)
+        expect(invalidate).not.toHaveBeenCalled()
+
+        await store.setArchived(feed.guid, false)
+        expect(store.feeds[0].active).toBe(true)
+        expect(invalidate).toHaveBeenCalledExactlyOnceWith({key: ['stream']})
     })
 })

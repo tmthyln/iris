@@ -209,6 +209,21 @@ describe('a list that could not be refreshed', () => {
     })
 })
 
+describe('archived feeds', () => {
+    it('are left out of the subscribed feeds, and it says when all are archived', async () => {
+        const {wrapper} = await mountHome()
+        const archived = makeFeed({title: 'Shelved', active: false})
+        useFeedStore().feeds = [archived, makeFeed({title: 'Followed'})]
+        await flushPromises()
+        expect(wrapper.find('.subscriptions-list').text()).toContain('Followed')
+        expect(wrapper.find('.subscriptions-list').text()).not.toContain('Shelved')
+
+        useFeedStore().feeds = [archived]
+        await flushPromises()
+        expect(wrapper.find('.subscriptions-list').text()).toBe('All your feeds are archived.')
+    })
+})
+
 describe('feed adder', () => {
     it('submits a URL, defaulting the scheme to https', async () => {
         stubClient('addFeed', ok(undefined, 201))
@@ -258,6 +273,8 @@ describe('feed adder', () => {
             expect(vi.mocked(client.addFeed).mock.calls.map(call => call[0]))
                 .toEqual(['https://one.example/rss', 'https://two.example/rss'])
         })
+        // Archived feeds in the file stay archived.
+        expect(vi.mocked(client.addFeed).mock.calls.map(call => call[1])).toEqual([{restoreArchived: false}, {restoreArchived: false}])
         await flushPromises()
         expect(vi.mocked(client.getFeeds)).toHaveBeenCalledOnce()
         expect(wrapper.find('.modal.feed-adder').classes()).not.toContain('is-active')

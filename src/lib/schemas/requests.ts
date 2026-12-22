@@ -73,6 +73,8 @@ const CATEGORIES_ERROR = 'categories must be a list of strings'
 
 export const FeedCreateSchema = z.object({
     url: z.string({error: 'url is required'}).trim().min(1, 'url is required').max(2048, 'url is too long'),
+    /** Whether an archived feed found there is restored; an import leaves it archived. */
+    restore_archived: z.boolean({error: 'restore_archived must be true or false'}).default(true),
 })
 
 const ADDRESS_ERROR = 'url must be a web address'
@@ -107,6 +109,8 @@ export const FeedPatchSchema = z.strictObject({
     alias: z.string({error: 'alias must be a string'}).trim().max(200, 'alias can be at most 200 characters').nullable()
         .transform(alias => alias ?? '').optional(),
     notify_enabled: z.boolean({error: 'notify_enabled must be true or false'}).optional(),
+    /** False archives the feed: it keeps everything, but isn't refreshed and is left out of the streams. */
+    active: z.boolean({error: 'active must be true or false'}).optional(),
 })
 
 export const FeedItemsQuerySchema = PageQuerySchema.extend({
