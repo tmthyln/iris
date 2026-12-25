@@ -10,6 +10,7 @@ import {useOnline} from "@vueuse/core";
 import {useResumeRefresh} from "./composables/useResumeRefresh.ts";
 import AudioPlayer from "./components/AudioPlayer.vue";
 import SessionBanner from "./components/SessionBanner.vue";
+import FeedAdder from "./components/FeedAdder.vue";
 
 const isOnline = useOnline()
 
@@ -48,6 +49,7 @@ function handleExternalLinks(e: MouseEvent) {
     </div>
     <SessionBanner v-else />
     <NavBar v-model:sidebar-open="sidebarOpen" />
+    <FeedAdder />
     <div class="sidebar-backdrop is-hidden-tablet" v-if="sidebarOpen" @click="sidebarOpen = false" />
     <div class="columns">
       <SidePanel class="column is-one-quarter is-narrow ml-4 mt-5 sidebar" :class="{'is-hidden-mobile': !sidebarOpen}" />

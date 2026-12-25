@@ -34,6 +34,19 @@ export const FeedSchema = z.strictObject({
     has_archives: z.boolean(),
 })
 
+/** What came of adding a feed by URL (POST /feed). */
+export const FeedAddedSchema = z.strictObject({
+    /**
+     * `added`: it is new. `known`: it was subscribed to already, and is being
+     * refreshed. `restored`: it was archived, and no longer is. `archived`: it
+     * is archived, and was left so (`restore_archived: false`).
+     */
+    outcome: z.enum(['added', 'known', 'restored', 'archived']),
+    feed: FeedSchema,
+    /** How many posts the feed lists, if it was read just now, else 0. The newest are stored at once, the others by a refresh. */
+    posts: z.number(),
+})
+
 /**
  * How complete a feed's history is (src/services/coverage.ts): the time its
  * files cover, and the gaps in it, where posts may be missing. Files not
@@ -194,6 +207,7 @@ export const FindResultSchema = z.strictObject({
 })
 
 export type ClientFeed = z.output<typeof FeedSchema>
+export type ClientFeedAdded = z.output<typeof FeedAddedSchema>
 export type ClientFeedAddress = z.output<typeof FeedAddressSchema>
 export type ClientAddressLookup = z.output<typeof AddressLookupSchema>
 export type ClientFeedCoverage = z.output<typeof FeedCoverageSchema>

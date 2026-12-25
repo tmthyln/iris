@@ -217,7 +217,7 @@ const client = {
     addFeed(url: string, {restoreArchived = true} = {}) {
         // Adding a feed fetches and parses the remote RSS file server-side,
         // which can take well beyond the default timeout.
-        return request(o => rpc.api.feed.$post({json: {url, ...restoreArchived ? {} : {restore_archived: false}}}, o), {parse: 'none', timeoutMs: 60000})
+        return request(o => rpc.api.feed.$post({json: {url, ...restoreArchived ? {} : {restore_archived: false}}}, o), {timeoutMs: 60000})
     },
     modifyFeed(feedGuid: string, updateData: FeedUpdate) {
         return request(o => rpc.api.feed[':guid'].$patch({param: {guid: param(feedGuid)}, json: updateData}, o), {parse: 'none'})

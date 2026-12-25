@@ -45,13 +45,14 @@ describe('feeds', () => {
         expect(result).toEqual({ok: true, status: 200, data: []})
     })
 
-    it('addFeed → POST /api/feed with the URL, tolerating an empty body', async () => {
-        const calls = stubFetch(null, 201)
+    it('addFeed → POST /api/feed with the URL', async () => {
+        const answer = {outcome: 'added', posts: 1}
+        const calls = stubFetch(answer)
         const result = await client.addFeed('https://example.com/rss')
         expect(calls[0].method).toBe('POST')
         expect(calls[0].url.pathname).toBe('/api/feed')
         expect(calls[0].body).toBe('{"url":"https://example.com/rss"}')
-        expect(result).toEqual({ok: true, status: 201, data: undefined})
+        expect(result).toEqual({ok: true, status: 200, data: answer})
     })
 
     it('modifyFeed → PATCH /api/feed/:guid with the update', async () => {

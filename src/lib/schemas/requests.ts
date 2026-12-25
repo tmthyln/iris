@@ -71,18 +71,18 @@ export const FindQuerySchema = z.object({
 const MAX_CATEGORY = 100
 const CATEGORIES_ERROR = 'categories must be a list of strings'
 
-export const FeedCreateSchema = z.object({
-    url: z.string({error: 'url is required'}).trim().min(1, 'url is required').max(2048, 'url is too long'),
-    /** Whether an archived feed found there is restored; an import leaves it archived. */
-    restore_archived: z.boolean({error: 'restore_archived must be true or false'}).default(true),
-})
-
 const ADDRESS_ERROR = 'url must be a web address'
 
 /** A web address as someone types it: https:// when it names no scheme. */
 const webAddress = z.string({error: 'url is required'}).trim().min(1, 'url is required').max(2048, 'url is too long')
     .transform(raw => /^[a-z][a-z\d+.-]*:\/\//i.test(raw) ? raw : `https://${raw}`)
     .refine(url => ['http:', 'https:'].includes(URL.parse(url)?.protocol ?? ''), ADDRESS_ERROR)
+
+export const FeedCreateSchema = z.object({
+    url: webAddress,
+    /** Whether an archived feed found there is restored; an import leaves it archived. */
+    restore_archived: z.boolean({error: 'restore_archived must be true or false'}).default(true),
+})
 
 export const AddressLookupRequestSchema = z.object({url: webAddress})
 

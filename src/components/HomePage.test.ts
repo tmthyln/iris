@@ -1,5 +1,6 @@
 import {afterEach, describe, expect, it, vi} from 'vitest'
 import client from '../client.ts'
+import {useFeedAdderStore} from '../stores/feedAdder.ts'
 import {useFeedStore} from '../stores/feeds.ts'
 import {flushPromises, err, makeFeed, makeFullItem, ok, okPage, stubClient, mountApp} from '../testing/helpers.ts'
 import HomePage from './HomePage.vue'
@@ -225,58 +226,9 @@ describe('archived feeds', () => {
 })
 
 describe('feed adder', () => {
-    it('submits a URL, defaulting the scheme to https', async () => {
-        stubClient('addFeed', ok(undefined, 201))
+    it('opens from the Add Feed button', async () => {
         const {wrapper} = await mountHome()
-
         await wrapper.findAll('button').find(b => b.text() === 'Add Feed')!.trigger('click')
-        expect(wrapper.find('.modal.feed-adder').classes()).toContain('is-active')
-
-        await wrapper.find('input[type=url]').setValue('example.com/feed.xml')
-        await wrapper.find('input[type=url]').trigger('keyup.enter')
-        await flushPromises()
-
-        expect(vi.mocked(client.addFeed)).toHaveBeenCalledExactlyOnceWith('https://example.com/feed.xml')
-        expect(wrapper.find('.modal.feed-adder').classes()).not.toContain('is-active')
-    })
-
-    it('closes without a request when the URL is empty', async () => {
-        stubClient('addFeed', ok(undefined, 201))
-        const {wrapper} = await mountHome()
-
-        await wrapper.findAll('button').find(b => b.text() === 'Add Feed')!.trigger('click')
-        await wrapper.findAll('button').find(b => b.text() === 'Submit')!.trigger('click')
-        await flushPromises()
-
-        expect(vi.mocked(client.addFeed)).not.toHaveBeenCalled()
-        expect(wrapper.find('.modal.feed-adder').classes()).not.toContain('is-active')
-    })
-
-    it('imports every outline of an OPML file, then reloads the feed list', async () => {
-        stubClient('addFeed', ok(undefined, 201))
-        stubClient('getFeeds', ok([]))
-        const {wrapper} = await mountHome()
-        vi.mocked(client.getFeeds).mockClear()   // the feed list's first load
-        await wrapper.findAll('button').find(b => b.text() === 'Add Feed')!.trigger('click')
-
-        const opml = `<?xml version="1.0"?><opml version="2.0"><body>
-            <outline text="Feed One" xmlUrl="https://one.example/rss" />
-            <outline text="Group"><outline text="Feed Two" xmlUrl="https://two.example/rss" /></outline>
-            <outline text="Not a feed" />
-        </body></opml>`
-        const file = new File([opml], 'subscriptions.opml', {type: 'text/xml'})
-        const input = wrapper.find('input[type=file]')
-        Object.defineProperty(input.element, 'files', {value: [file]})
-        await input.trigger('change')
-
-        await vi.waitFor(() => {
-            expect(vi.mocked(client.addFeed).mock.calls.map(call => call[0]))
-                .toEqual(['https://one.example/rss', 'https://two.example/rss'])
-        })
-        // Archived feeds in the file stay archived.
-        expect(vi.mocked(client.addFeed).mock.calls.map(call => call[1])).toEqual([{restoreArchived: false}, {restoreArchived: false}])
-        await flushPromises()
-        expect(vi.mocked(client.getFeeds)).toHaveBeenCalledOnce()
-        expect(wrapper.find('.modal.feed-adder').classes()).not.toContain('is-active')
+        expect(useFeedAdderStore().open).toBe(true)
     })
 })

@@ -126,6 +126,15 @@ export const useFeedStore = defineStore('feeds', () => {
         await query.refresh()
     }
 
+    /** Note that the server's list has changed, so a page closed before the new one is saved fetches it again. */
+    function noteChange() {
+        try {
+            localStorage.setItem(CHANGED_STORAGE_KEY, String(Date.now()))
+        } catch {
+            // Only matters when the page is closed within a second.
+        }
+    }
+
     /** Fetch the feed list again whatever its age, and the streams (after adding feeds). */
     async function reloadFeeds() {
         void reloadStreams()
@@ -153,11 +162,7 @@ export const useFeedStore = defineStore('feeds', () => {
      */
     function applySaved(guid: string, patch: Partial<Feed>) {
         const loading = query.asyncStatus.value === 'loading'
-        try {
-            localStorage.setItem(CHANGED_STORAGE_KEY, String(Date.now()))
-        } catch {
-            // Only matters when the page is closed within a second.
-        }
+        noteChange()
         patchFeed(guid, patch)
         if (loading) void queryCache.invalidateQueries({key: FEEDS_KEY, exact: true})
     }
@@ -204,7 +209,7 @@ export const useFeedStore = defineStore('feeds', () => {
 
     return {
         feeds, activeFeeds, archivedFeeds, feedsLoadState, allCategories, feedsByCategory,
-        loadFeeds, reloadFeeds, afterFeedsLoaded, getFeedById, patchFeed,
+        loadFeeds, reloadFeeds, afterFeedsLoaded, getFeedById, patchFeed, noteChange,
         refreshFeed, updateFeedAlias, updateFeedCategories, setArchived, setNotifyEnabled,
     }
 })

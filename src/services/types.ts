@@ -105,6 +105,8 @@ export interface FetchFailureFileResult {
     readonly status: 'error'
     readonly content: null
     readonly reason: string
+    /** The URL that failed: another than the one asked for, where a page linked to its feed. */
+    readonly url?: string
 }
 
 export type FetchFileResult = FetchSuccessFileResult | FetchFailureFileResult

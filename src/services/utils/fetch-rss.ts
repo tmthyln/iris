@@ -1,4 +1,3 @@
-import {XMLParser} from "fast-xml-parser";
 import {type FetchFileResult} from "../types";
 import {sha256Encode} from "./crypto";
 import {FETCH_USER_AGENT} from "./files";
@@ -36,7 +35,7 @@ export async function fetchRssFile(url: string, hops = 0): Promise<FetchFileResu
 
     if (response.ok) {
         const text = await response.text()
-        if (text.substring(0, 2000).toLowerCase().indexOf('<!doctype html>') < 0) {
+        if (!isHtml(text)) {
             return {
                 status: 'success',
                 content: text,
@@ -62,6 +61,8 @@ export async function fetchRssFile(url: string, hops = 0): Promise<FetchFileResu
         }
     } else {
         log.warn('fetchRssFile: upstream returned an error status', {url, status: response.status})
+        // Challenges mostly come with a 403
+        if (isBotChallengePage(await response.text())) return {status: 'error', content: null, reason: 'blocked-by-bot-protection', url}
     }
 
     const htmlResponse = await fetch(url, {
@@ -90,6 +91,7 @@ export async function fetchRssFile(url: string, hops = 0): Promise<FetchFileResu
         status: 'error',
         content: null,
         reason: response.ok ? 'no-rss-link-found' : `upstream-error-${response.status}`,
+        url,
     }
 }
 
@@ -103,34 +105,33 @@ function responseTimestamp(dateHeader: string | null) {
     return (date && !Number.isNaN(date.getTime()) ? date : new Date()).toISOString()
 }
 
+/** The preferred type first: many pages link both, and Atom can't be read yet (#209). */
 const RSS_LINK_TYPES = ['application/rss+xml', 'application/atom+xml']
 
 /** Returns the page's first RSS/Atom `<link>` as an absolute http(s) URL, resolving its href against `pageUrl`. */
 function extractRssLinkFromHtml(html: string, pageUrl: string): string | null {
-    const parser = new XMLParser({
-        ignoreAttributes: false,
-        allowBooleanAttributes: true,
-        ignoreDeclaration: true,
-        ignorePiTags: true,
-        unpairedTags: ['link', 'meta', 'br', 'hr', 'img', 'input'],
-        stopNodes: ['*.script', '*.style', '*.body'],
-    })
-    type HtmlLink = {'@_type'?: unknown, '@_href'?: unknown}
-    const doc = parser.parse(html) as {html?: {head?: {link?: HtmlLink | HtmlLink[]}}} | null
-    const head = doc?.html?.head
-    if (!head) return null
-
-    const links = Array.isArray(head.link) ? head.link : [head.link]
-    for (const link of links) {
-        if (!link) continue
-        const type = link['@_type']
-        const href = link['@_href']
-        if (typeof type === 'string' && RSS_LINK_TYPES.includes(type) && typeof href === 'string' && href) {
-            const resolved = resolveHref(href, pageUrl)
+    // Not parsed as XML: real pages leave tags open, and only the head matters
+    const head = html
+        .replace(/<!--[\s\S]*?-->/g, '')
+        .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
+        .split(/<body[\s>]/i, 1)[0]
+    const links = [...head.matchAll(/<link\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi)].map(([tag]) => ({
+        type: attribute(tag, 'type')?.toLowerCase(),
+        href: attribute(tag, 'href'),
+    }))
+    for (const wanted of RSS_LINK_TYPES) {
+        for (const {type, href} of links) {
+            const resolved = type === wanted && href ? resolveHref(href, pageUrl) : null
             if (resolved) return resolved
         }
     }
     return null
+}
+
+function attribute(tag: string, name: string): string | null {
+    const match = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'>]+))`, 'i').exec(tag)
+    const value = match?.[1] ?? match?.[2] ?? match?.[3]
+    return value === undefined ? null : value.trim().replaceAll(/&(?:amp|#38|#x26);/gi, '&')
 }
 
 function resolveHref(href: string, baseUrl: string): string | null {
@@ -152,6 +153,11 @@ function resolveKnownFeedUrl(url: string): string | null {
         if (match) return toFeedUrl(match)
     }
     return null
+}
+
+/** Whether a document is a web page; a feed's posts may hold `<html>` further on. */
+function isHtml(text: string): boolean {
+    return text.slice(0, 2000).toLowerCase().includes('<!doctype html') || /^\s*<html[\s>]/i.test(text)
 }
 
 function isBotChallengePage(html: string): boolean {
@@ -265,6 +271,14 @@ if (import.meta.vitest) {
             expect(extractRssLinkFromHtml(html, PAGE_URL)).toBe('https://example.com/rss1.xml')
         })
 
+        it('prefers an RSS link to an Atom one before it', () => {
+            const html = `<!DOCTYPE html><html><head>
+                <link rel="alternate" type="application/atom+xml" href="/atom.xml">
+                <link rel="alternate" type="application/rss+xml" href="/rss.xml">
+            </head><body></body></html>`
+            expect(extractRssLinkFromHtml(html, PAGE_URL)).toBe('https://example.com/rss.xml')
+        })
+
         it('ignores non-RSS link elements', () => {
             const html = `<!DOCTYPE html><html><head>
                 <link rel="stylesheet" type="text/css" href="/style.css">
@@ -295,6 +309,16 @@ if (import.meta.vitest) {
         it('skips links that do not resolve to an http(s) URL', () => {
             expect(extractRssLinkFromHtml(pageLinking('javascript:alert(1)'), PAGE_URL)).toBeNull()
             expect(extractRssLinkFromHtml(pageLinking('http://[bad'), PAGE_URL)).toBeNull()
+        })
+
+        it('reads pages as they are written: any case, tags left open, comments', () => {
+            const link = `<LINK rel=alternate type=application/rss+xml href='/feed?a=1&amp;b=2'>`
+            const feed = 'https://example.com/feed?a=1&b=2'
+            expect(extractRssLinkFromHtml(`<!doctype html><html><head>${link}</head><body><p>hi`, PAGE_URL)).toBe(feed)
+            expect(extractRssLinkFromHtml(`<!doctype html><meta charset=utf-8><title>x</title>${link}<p>hi`, PAGE_URL)).toBe(feed)
+            expect(extractRssLinkFromHtml(`<html><head><!-- ${link} --></head><body>`, PAGE_URL)).toBeNull()
+            expect(extractRssLinkFromHtml(`<html><head></head><body>${link}`, PAGE_URL)).toBeNull()
+            expect(extractRssLinkFromHtml('<!doctype html><!-- never closed', PAGE_URL)).toBeNull()
         })
 
         it('returns null for non-HTML content', () => {

@@ -16,7 +16,7 @@ import {
     toClientTranscript,
     toClientTranscriptFull,
 } from './models'
-import type {ClientFeedItemPreview} from '../lib/schemas/responses'
+import type {ClientFeedAdded, ClientFeedItemPreview} from '../lib/schemas/responses'
 import {
     createFeed,
     createFeedItem,
@@ -61,11 +61,13 @@ import {
     updateFeedUpdateFrequency,
 } from './crud'
 import type { RefreshFeedTask, PlanFeedArchivesTask, EmbedFeedItemTask, MeasureFeedCoverageTask } from "./types";
-import {fetchRssFile, parseRssText, FETCH_USER_AGENT} from "./utils/files";
+import {FETCH_USER_AGENT, type ChannelItemData} from "./utils/files";
+import {fetchFeedAt, parseFeed} from "./read-feed";
 import {fanOutPushWithContext, loadPushFanOutContext} from "./utils/push";
 import {getQueue} from "./queue";
 import {failIfOrphaned, servePinnedAudio, TRANSCRIPT_DEFAULT_MODEL, transcriptInstanceId, type TranscribeParams} from "./transcription";
 import {dispatchTasks} from "./tasks";
+import {itemFields, persistItems} from "./flows";
 import {findLinkedItems} from "./links";
 import {findFeedItems} from "./embeddings";
 import {decodeCursor} from './utils/cursor'
@@ -203,6 +205,18 @@ async function restoreFeed(env: Env, feedGuid: string) {
     }
 }
 
+/**
+ * How many posts are stored while the user waits for a feed to be added, the
+ * newest ones; a longer feed's others are left to its first refresh. A podcast
+ * can list thousands, which takes longer than the app waits for an answer.
+ */
+const FIRST_ITEMS = 100
+
+function newestItems(items: readonly ChannelItemData[]) {
+    const time = ({date}: ChannelItemData) => new Date(date).getTime() || 0
+    return [...items].sort((a, b) => time(b) - time(a)).slice(0, FIRST_ITEMS)
+}
+
 const feedRoutes = new Hono<Bindings>()
     .get('/feed', async (c) => {
         const feeds = await getFeeds(c.env.DB, {includeArchived: true})
@@ -216,26 +230,25 @@ const feedRoutes = new Hono<Bindings>()
         const {url: inputUrl, restore_archived: restoreArchived} = c.req.valid('json')
 
         // fetch live content from input url
-        const fetchResult = await fetchRssFile(inputUrl)
-        if (fetchResult.status === 'error') {
-            const messages: Record<string, string> = {
-                'blocked-by-bot-protection': 'URL is protected by bot detection. Try providing the direct RSS feed URL instead.',
-                'no-rss-link-found': 'No RSS feed found at the provided URL.',
-                'too-many-feed-links': 'Gave up following feed links from the provided URL. Try providing the direct RSS feed URL instead.',
-            }
-            const message = messages[fetchResult.reason] ?? 'Provided URL was not accessible.'
-            return apiError(c, 502, message)
+        const fetched = await fetchFeedAt(inputUrl)
+        if (fetched.error !== null) return apiError(c, 502, fetched.error)
+        const fetchResult = fetched.file
+        const {metadata} = fetchResult
+
+        const answer = async (outcome: ClientFeedAdded['outcome'], feedGuid: string, posts = 0): Promise<ClientFeedAdded> => {
+            const feed = await ServerFeed.get(db, feedGuid)
+            if (!feed) throw new Error(`The feed just added is gone: ${feedGuid}`)
+            return {outcome, feed: toClientFeed(feed), posts}
         }
-        const {content, metadata} = fetchResult
 
         // look up feed source by URL,
         const existingFeedSource = await ServerFeedSource.get(db, metadata.requestUrl)
         if (existingFeedSource) {
             const existing = await ServerFeed.get(db, existingFeedSource.referenced_feed)
             if (existing && !existing.active) {
-                if (!restoreArchived) return c.json({message: 'Feed is archived.'}, 200)
+                if (!restoreArchived) return c.json(await answer('archived', existing.guid), 200)
                 await restoreFeed(c.env, existing.guid)
-                return c.json({message: 'Feed was archived, restoring feed...'}, 202)
+                return c.json(await answer('restored', existing.guid), 202)
             }
 
             await queue.send(traced({
@@ -248,13 +261,16 @@ const feedRoutes = new Hono<Bindings>()
                 feedGuid: existingFeedSource.referenced_feed,
             } satisfies PlanFeedArchivesTask))
 
-            return c.json({message: 'Feed already exists, refreshing feed...'}, 202)
+            return c.json(await answer('known', existingFeedSource.referenced_feed), 202)
         }
 
         // extract feed info and feed items
-        const {channel, items} = parseRssText(content)
+        const parsed = parseFeed(fetchResult)
+        if (parsed.error !== null) return apiError(c, 502, parsed.error)
+        const {channel, items} = parsed
+        const posts = new Set(items.map(({guid}) => guid)).size
         const knownFeed = await ServerFeed.get(db, channel.guid)
-        if (knownFeed && !knownFeed.active && !restoreArchived) return c.json({message: 'Feed is archived.'}, 200)
+        if (knownFeed && !knownFeed.active && !restoreArchived) return c.json(await answer('archived', knownFeed.guid), 200)
 
         // look up feed file by hash
         // NOTE: when the content matches a file already stored, this records a
@@ -278,29 +294,37 @@ const feedRoutes = new Hono<Bindings>()
         await feedSource.persistTo(db)
 
         // non-duplicate feed items
-        const stored = await Promise.allSettled(items.map(async item => {
-            const entity = await createFeedItem(feed, item)
-            return entity.persistTo(db)
-        }))
+        const failed = await persistItems(newestItems(items), async item => {
+            await (await createFeedItem(feed, item)).persistTo(db)
+        }, item => ({feedGuid: feed.guid, feedUrl: metadata.requestUrl, ...itemFields(item)}))
 
-        // create and cache feed file, unmeasured if it holds posts that aren't stored
-        const feedFile = await createFeedFile(feedSource, fetchResult, items)
-        if (stored.some(({status}) => status === 'rejected')) feedFile.covers_from = null
-        await feedFile.persistTo(db, cache_bucket)
+        // create and cache feed file, unmeasured if it holds posts that aren't
+        // stored. Not when some are left out: a recorded file is never read
+        // again, and the refresh is to store the others.
+        const isWhole = items.length <= FIRST_ITEMS
+        if (isWhole) {
+            const feedFile = await createFeedFile(feedSource, fetchResult, items)
+            if (failed > 0) feedFile.covers_from = null
+            await feedFile.persistTo(db, cache_bucket)
+        }
         await updateFeedUpdateFrequency(db, feed.guid)
 
         // adding an archived feed again (by another URL) restores it
         if (!feed.active) {
             await restoreFeed(c.env, feed.guid)
-            return c.json({message: 'Feed was archived, restoring feed...'}, 202)
+            return c.json(await answer('restored', feed.guid, posts), 202)
         }
 
-        await queue.send(traced({
-            type: 'plan-feed-archives',
-            feedGuid: feed.guid,
-        } satisfies PlanFeedArchivesTask))
+        if (isWhole) {
+            await queue.send(traced({
+                type: 'plan-feed-archives',
+                feedGuid: feed.guid,
+            } satisfies PlanFeedArchivesTask))
+        } else {
+            await dispatchTasks(c.env, [{type: 'refresh-feed', feedGuid: feed.guid, thenBackfill: true}])
+        }
 
-        return c.json({message: 'Feed loaded.'}, 200)
+        return c.json(await answer(knownFeed ? 'known' : 'added', feed.guid, posts), 200)
     })
     .get('/feed/:guid', async (c) => {
         const feedGuid = c.req.param('guid')

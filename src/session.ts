@@ -16,7 +16,7 @@
  *   every open tab then counts the session as renewed and runs its renewal
  *   listeners (send the outbox, reload stale data).
  */
-import {reactive} from 'vue'
+import {reactive, shallowReactive} from 'vue'
 
 export type SessionState = 'ok' | 'expired' | 'renewing'
 
@@ -31,7 +31,8 @@ const CHANNEL = 'iris-session'
 /* ── What a navigation would lose ── */
 
 type BusyCheck = () => boolean
-const busyChecks = new Set<BusyCheck>()
+// Reactive, so a watcher of isBusy() notices a check registered after it
+const busyChecks = shallowReactive(new Set<BusyCheck>())
 
 /**
  * Register something a navigation would interrupt (playback, a download).

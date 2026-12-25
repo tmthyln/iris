@@ -73,6 +73,19 @@ describe('an expired session', () => {
         expect(assign).toHaveBeenCalledOnce()
     })
 
+    it('waits for what registers after the banner was shown', async () => {
+        mountBanner()
+        const unregister = registerBusyCheck(() => true)
+
+        sessionExpired()
+        await flushPromises()
+        expect(assign).not.toHaveBeenCalled()
+
+        unregister()
+        await flushPromises()
+        expect(assign).toHaveBeenCalledOnce()
+    })
+
     it('keeps the changes the API refused for it in the outbox', async () => {
         registerBusyCheck(() => true)
         stubClient('modifyFeedItem', err(401, 'Session expired'))

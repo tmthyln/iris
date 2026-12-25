@@ -316,7 +316,7 @@ const ITEM_WRITE_CONCURRENCY = 8
  * next refresh that sees the item writes it again (`storedUnchanged`).
  * Answers how many writes failed.
  */
-async function persistItems<T>(entries: readonly T[], write: (entry: T) => Promise<void>, describe: (entry: T) => Record<string, unknown>) {
+export async function persistItems<T>(entries: readonly T[], write: (entry: T) => Promise<void>, describe: (entry: T) => Record<string, unknown>) {
     let failed = 0
     for (let i = 0; i < entries.length; i += ITEM_WRITE_CONCURRENCY) {
         const batch = entries.slice(i, i + ITEM_WRITE_CONCURRENCY)
@@ -331,7 +331,7 @@ async function persistItems<T>(entries: readonly T[], write: (entry: T) => Promi
 }
 
 /** What identifies an incoming item in a log line. */
-function itemFields(item: ChannelItemData) {
+export function itemFields(item: ChannelItemData) {
     return {itemGuid: item.guid, itemTitle: item.title ?? null, itemLink: item.link ?? null, itemDate: item.date ?? null}
 }
 

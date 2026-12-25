@@ -150,7 +150,7 @@ describe('fetchRssFile', () => {
         test('reports no-rss-link-found when neither page links a feed', async () => {
             const {calls} = routes({[PAGE_URL]: {rss: html(PAGE_WITHOUT_LINK), html: html(PAGE_WITHOUT_LINK)}})
 
-            expect(await fetchRssFile(PAGE_URL)).toEqual({status: 'error', content: null, reason: 'no-rss-link-found'})
+            expect(await fetchRssFile(PAGE_URL)).toEqual({status: 'error', content: null, reason: 'no-rss-link-found', url: PAGE_URL})
             expect(calls).toHaveLength(2)
         })
     })
@@ -172,13 +172,13 @@ describe('fetchRssFile', () => {
         test('reports the upstream status when the fallback has no link', async () => {
             routes({[PAGE_URL]: {rss: html('Not found', 404), html: html(PAGE_WITHOUT_LINK)}})
 
-            expect(await fetchRssFile(PAGE_URL)).toEqual({status: 'error', content: null, reason: 'upstream-error-404'})
+            expect(await fetchRssFile(PAGE_URL)).toEqual({status: 'error', content: null, reason: 'upstream-error-404', url: PAGE_URL})
         })
 
         test('reports the upstream status when the fallback is not ok either', async () => {
             routes({[PAGE_URL]: {rss: html('Server error', 500), html: html('Server error', 502)}})
 
-            expect(await fetchRssFile(PAGE_URL)).toEqual({status: 'error', content: null, reason: 'upstream-error-500'})
+            expect(await fetchRssFile(PAGE_URL)).toEqual({status: 'error', content: null, reason: 'upstream-error-500', url: PAGE_URL})
         })
     })
 

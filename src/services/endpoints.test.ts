@@ -2,6 +2,7 @@ import {env as bindings} from 'cloudflare:workers'
 import {afterEach, beforeEach, describe, expect, test, vi} from 'vitest'
 import {app} from './endpoints'
 import {createNotification, createTranscriptRequest, updateTranscriptStatus} from './crud'
+import {refreshFeed} from './flows'
 import {getQueue} from './queue'
 import {TRANSCRIPT_DEFAULT_MODEL} from './transcription'
 import {FETCH_USER_AGENT} from './utils/files'
@@ -214,14 +215,88 @@ describe('POST /api/feed', () => {
         mockFetch({[url]: new Response(html, {headers: {'content-type': 'text/html'}})})
         const {env} = testEnv()
 
-        await expectError(await json('/api/feed', 'POST', {url}, env), 502, 'No RSS feed found at the provided URL.')
+        await expectError(await json('/api/feed', 'POST', {url}, env), 502,
+            'No RSS feed found at the provided URL. If the site has one, try its direct URL instead.')
     })
 
-    test('502s with a generic message for upstream errors', async () => {
-        mockFetch({[url]: new Response('down', {status: 500})})
+    test.each([
+        ['an error', () => new Response('down', {status: 500}), 'The site answered with an error (500). Try again later.'],
+        ['not found', () => new Response('gone', {status: 404}), 'There is nothing at this URL (the site answered 404).'],
+        ['no connection', () => { throw new TypeError('connection refused') }, 'Could not connect to this site. Check the URL for typos.'],
+        ['an Atom feed', () => new Response('<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"><title>A</title></feed>'),
+            "This is an Atom feed, which Iris can't read. If the site has an RSS feed too, try that one."],
+        ['something else', () => new Response('{"a": 1}'), "What is at this URL isn't an RSS feed."],
+        ['RSS 1.0', () => new Response('<rdf:RDF xmlns="http://purl.org/rss/1.0/"><channel><title>A</title></channel></rdf:RDF>'),
+            "This is an RSS 1.0 feed, which Iris can't read. If the site has a newer one, try that one."],
+        ['a feed without a title', () => new Response('<rss><channel><link>https://example.com</link></channel></rss>'), "This feed has no title, so Iris can't add it."],
+        ['a refusal', () => new Response('no', {status: 403}), "The site doesn't let Iris read this URL (it answered 403)."],
+        ['a challenge sent with a 403', () => new Response('<title>Just a moment...</title><script>window._cf_chl_opt = {}</script>', {status: 403}),
+            'URL is protected by bot detection. Try providing the direct RSS feed URL instead.'],
+        ['a host that does not resolve, in production', () => new Response('error code: 1016', {status: 530}), 'Could not connect to this site. Check the URL for typos.'],
+        ['a page left open', () => new Response('<!doctype html><title>x</title><body><p>hi'),
+            'No RSS feed found at the provided URL. If the site has one, try its direct URL instead.'],
+    ])('502s saying what is wrong: %s', async (_case, respond, message) => {
+        mockFetch(request => request.url === url ? respond() : undefined)
         const {env} = testEnv()
 
-        await expectError(await json('/api/feed', 'POST', {url}, env), 502, 'Provided URL was not accessible.')
+        await expectError(await json('/api/feed', 'POST', {url}, env), 502, message)
+        expect(await countRows('feed')).toBe(0)
+    })
+
+    test('names the feed a page links to when that one is gone', async () => {
+        const page = '<!doctype html><link rel="alternate" type="application/rss+xml" href="/dead">'
+        mockFetch(request => request.url === url ? new Response(page) : new Response('', {status: 404}))
+        await expectError(await json('/api/feed', 'POST', {url}, testEnv().env), 502,
+            'There is nothing at https://example.com/dead, the feed this page links to (the site answered 404).')
+    })
+
+    test('knows a feed it has whose URL no longer holds one it can read', async () => {
+        await seedFeed({guid: 'feed-a'})
+        await seedFeedSource('feed-a', {feed_url: url})
+        mockFetch({[url]: () => new Response('<feed xmlns="http://www.w3.org/2005/Atom"/>')})
+        const {env, queue} = testEnv()
+
+        expect(await read<unknown>(await json('/api/feed', 'POST', {url}, env))).toMatchObject({outcome: 'known', feed: {guid: 'feed-a'}})
+        expect(queue.tasks()).toHaveLength(2)
+        await json('/api/feed/feed-a', 'PATCH', {active: false}, env)
+        expect(await read<unknown>(await json('/api/feed', 'POST', {url}, env))).toMatchObject({outcome: 'restored', feed: {active: true}})
+    })
+
+    test('adds a feed with odd values in it', async () => {
+        const rss = `<rss><channel><title>Odd</title><lastBuildDate>yesterday-ish</lastBuildDate>
+            <item><guid>a</guid><title>A</title><itunes:keywords>2024</itunes:keywords></item>
+            <item><guid>b</guid><description>2024</description><link>https://example.com/b</link></item></channel></rss>`
+        mockFetch({[url]: new Response(rss)})
+        const response = await json('/api/feed', 'POST', {url}, testEnv().env)
+        expect(response.status).toBe(200)
+        expect(await read<unknown>(response)).toMatchObject({outcome: 'added', posts: 2})
+    })
+
+    test('stores the newest posts of a long feed at once, and leaves the others to a refresh', async () => {
+        // Oldest first, as some feeds are
+        const items = Array.from({length: 130}, (_, i) => ({guid: `post-${i}`, title: `Post ${i}`, pubDate: new Date(Date.UTC(2020, 0, i + 1)).toUTCString()}))
+        mockFetch({[url]: () => new Response(buildRss({title: 'Long', guid: 'long', items}), {headers: rssHeaders})})
+        const {env, queue} = testEnv()
+
+        const response = await json('/api/feed', 'POST', {url}, env)
+        expect(await read<unknown>(response)).toMatchObject({outcome: 'added', posts: 130})
+        expect(await countRows('feed_item')).toBe(100)
+        expect(await db.prepare('SELECT MIN(date) AS oldest FROM feed_item').first('oldest')).toContain('2020-01-31')
+        expect(queue.tasks()).toEqual([{type: 'refresh-feed', feedGuid: 'long', thenBackfill: true}])
+
+        await refreshFeed('long', env)
+        expect(await countRows('feed_item')).toBe(130)
+        expect(await countRows('feed_file')).toBe(1)
+        expect(await db.prepare('SELECT covers_from FROM feed_file').first('covers_from')).toContain('2020-01-01')
+    })
+
+    test('takes a URL without a scheme, and refuses other schemes', async () => {
+        const {calls} = mockFetch({[url]: new Response(buildRss({title: 'Blog', guid: 'feed-a', items: []}), {headers: rssHeaders})})
+        const {env} = testEnv()
+
+        expect((await json('/api/feed', 'POST', {url: 'example.com/blog'}, env)).status).toBe(200)
+        expect(calls[0].url).toBe(url)
+        await expectError(await json('/api/feed', 'POST', {url: 'ftp://example.com/blog'}, env), 422, 'url must be a web address')
     })
 
     test('restores an archived feed when it is added again, by its URL or another', async () => {
@@ -233,7 +308,9 @@ describe('POST /api/feed', () => {
         const {env, queue} = testEnv()
         const isActive = async () => (await db.prepare('SELECT active FROM feed WHERE guid = ?').bind('feed-a').first<{active: number}>())!.active
 
-        expect((await json('/api/feed', 'POST', {url}, env)).status).toBe(202)
+        const restored = await json('/api/feed', 'POST', {url}, env)
+        expect(restored.status).toBe(202)
+        expect(await read<unknown>(restored)).toMatchObject({outcome: 'restored', feed: {guid: 'feed-a', active: true}, posts: 0})
         expect(await isActive()).toBe(1)
         const restore = {type: 'refresh-feed', feedGuid: 'feed-a', thenBackfill: true}
         expect(queue.tasks()).toEqual([restore])
@@ -255,7 +332,7 @@ describe('POST /api/feed', () => {
         for (const address of [url, other]) {
             const response = await json('/api/feed', 'POST', {url: address, restore_archived: false}, env)
             expect(response.status).toBe(200)
-            expect(await read<unknown>(response)).toEqual({message: 'Feed is archived.'})
+            expect(await read<unknown>(response)).toMatchObject({outcome: 'archived', feed: {guid: 'feed-a', active: false}, posts: 0})
         }
         expect((await db.prepare('SELECT active FROM feed').first<{active: number}>())!.active).toBe(0)
         expect(await countRows('feed_source')).toBe(1)
@@ -270,7 +347,7 @@ describe('POST /api/feed', () => {
 
         const response = await json('/api/feed', 'POST', {url}, env)
         expect(response.status).toBe(202)
-        expect(await read<unknown>(response)).toEqual({message: 'Feed already exists, refreshing feed...'})
+        expect(await read<unknown>(response)).toMatchObject({outcome: 'known', feed: {guid: 'feed-a'}, posts: 0})
         expect(queue.tasks()).toEqual([
             {type: 'refresh-feed', feedGuid: 'feed-a'},
             {type: 'plan-feed-archives', feedGuid: 'feed-a'},
@@ -294,7 +371,7 @@ describe('POST /api/feed', () => {
 
         const response = await json('/api/feed', 'POST', {url}, env)
         expect(response.status).toBe(200)
-        expect(await read<unknown>(response)).toEqual({message: 'Feed loaded.'})
+        expect(await read<unknown>(response)).toMatchObject({outcome: 'added', feed: {guid: 'blog-guid', title: 'My Blog'}, posts: 2})
         expect(calls[0].headers.get('user-agent')).toBe(FETCH_USER_AGENT)
 
         const feed = await db.prepare('SELECT * FROM feed').first<Record<string, unknown>>()
@@ -347,7 +424,8 @@ describe('POST /api/feed', () => {
         const {env} = testEnv()
 
         expect((await json('/api/feed', 'POST', {url}, env)).status).toBe(200)
-        expect((await json('/api/feed', 'POST', {url: otherUrl}, env)).status).toBe(200)
+        // Another address of a feed subscribed to already
+        expect(await read<unknown>(await json('/api/feed', 'POST', {url: otherUrl}, env))).toMatchObject({outcome: 'known', feed: {guid: 'blog-guid'}})
 
         expect(await countRows('feed')).toBe(1)
         expect(await countRows('feed_file')).toBe(1)

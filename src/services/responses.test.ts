@@ -13,7 +13,7 @@ import {
     FeedSchema,
     FindResultSchema,
     AddressLookupSchema,
-    FeedAddressSchema,
+    FeedAddedSchema, FeedAddressSchema,
     FeedCoverageSchema,
     NotificationSchema,
     StreamSchema,
@@ -67,6 +67,12 @@ describe('responses match their schemas', () => {
         conforms(z.array(FeedSchema).nonempty(), await send('/api/feed'))
         conforms(FeedSchema, await send('/api/feed/pod'))
         conforms(FeedCoverageSchema, await send('/api/feed/pod/coverage'))
+
+        mockFetch(() => new Response('<rss><channel><title>New</title><item><guid>new-1</guid><title>One</title></item></channel></rss>'))
+        const added = await send('/api/feed', {method: 'POST', body: JSON.stringify({url: 'https://new.example/feed'})})
+        vi.unstubAllGlobals()
+        conforms(FeedAddedSchema, added)
+        expect(added).toMatchObject({outcome: 'added', posts: 1})
     })
 
     test('a feed\'s addresses, and what is at one', async () => {

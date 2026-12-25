@@ -137,12 +137,15 @@ test('adding an archived feed again restores it; importing it from a file does n
         name: 'feeds.opml', mimeType: 'text/xml',
         buffer: Buffer.from(`<opml version="2.0"><body><outline text="x" xmlUrl="${feed.url}"/></body></opml>`),
     })
-    await expect(page.locator('.feed-adder')).not.toHaveClass(/is-active/)
+    const adder = page.locator('.feed-adder')
+    await expect(adder).toContainText('Import finished: 0 added, 1 left in your archive.')
+    await adder.getByRole('button', {name: 'Done'}).click()
     expect((await feed.find()).active).toBe(false)
 
     await page.getByRole('button', {name: 'Add Feed'}).click()
     await page.getByPlaceholder('https://example.com/feed.xml').fill(feed.url)
-    await page.getByRole('button', {name: 'Submit'}).click()
+    await adder.getByRole('button', {name: 'Add', exact: true}).click()
+    await expect(adder).toContainText(`Restored ${feed.title}`)
     await expect(page.locator('.subscriptions-list').getByText(feed.title).first()).toBeVisible()
     expect((await feed.find()).active).toBe(true)
 })

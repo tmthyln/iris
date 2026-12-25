@@ -1,4 +1,4 @@
-import { createApp } from 'vue'
+import { createApp, watch } from 'vue'
 import App from './App.vue'
 import router from './router'
 import {createPinia} from "pinia";
@@ -9,6 +9,7 @@ import {announceRenewal, listenForRenewal} from './session.ts'
 import {installQueryCache, queryCacheReady} from './queryCache.ts'
 import {listedGuids} from './composables/useItemLists.ts'
 import {startTabSync} from './tabSync.ts'
+import {useFeedAdderStore} from './stores/feedAdder.ts'
 
 import './assets/styles.scss'
 
@@ -16,6 +17,13 @@ import {registerSW} from 'virtual:pwa-register'
 
 registerSW({
     immediate: true,
+    // A new version is active: load it, once that doesn't cut off adding feeds
+    onNeedReload() {
+        const feedAdder = useFeedAdderStore(pinia)
+        watch(() => feedAdder.busy, busy => {
+            if (!busy) window.location.reload()
+        }, {immediate: true})
+    },
     onRegisteredSW(_swUrl, registration) {
         if (!registration) return
         // Long-lived sessions (especially the installed PWA) rarely navigate,
