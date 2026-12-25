@@ -226,6 +226,10 @@ const client = {
     getFeedCoverage(feedGuid: string) {
         return request(o => rpc.api.feed[':guid'].coverage.$get({param: {guid: param(feedGuid)}}, o))
     },
+    /** How complete every feed's history is, archived feeds too. */
+    async getAllFeedsCoverage() {
+        return unwrapItems(await request(o => rpc.api.coverage.$get(undefined, o)))
+    },
     async getFeedAddresses(feedGuid: string) {
         return unwrapItems(await request(o => rpc.api.feed[':guid'].address.$get({param: {guid: param(feedGuid)}}, o)))
     },

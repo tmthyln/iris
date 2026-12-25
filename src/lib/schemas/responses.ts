@@ -63,6 +63,9 @@ export const FeedCoverageSchema = z.strictObject({
     unmeasured_files: z.number(),
 })
 
+/** One feed's coverage in the list of all feeds' (GET /coverage). */
+export const FeedCoverageEntrySchema = FeedCoverageSchema.extend({feed_guid: z.string()})
+
 /** What a feed's older copies of one kind (pages, snapshots) amount to. */
 const OlderCopiesSchema = z.strictObject({
     files: z.number(),
@@ -211,6 +214,7 @@ export type ClientFeedAdded = z.output<typeof FeedAddedSchema>
 export type ClientFeedAddress = z.output<typeof FeedAddressSchema>
 export type ClientAddressLookup = z.output<typeof AddressLookupSchema>
 export type ClientFeedCoverage = z.output<typeof FeedCoverageSchema>
+export type ClientFeedCoverageEntry = z.output<typeof FeedCoverageEntrySchema>
 export type ClientFeedItemPreview = z.output<typeof FeedItemPreviewSchema>
 export type ClientFeedItem = z.output<typeof FeedItemSchema>
 export type ClientTranscript = z.output<typeof TranscriptSchema>

@@ -242,6 +242,8 @@ export function testRouter(): Router {
             {name: 'subscription', path: '/subscriptions/:guid', component: Stub, props: true},
             {name: 'item', path: '/subscriptions/item/:guid', component: Stub, props: true},
             {name: 'downloads', path: '/downloads', component: Stub},
+            {name: 'admin', path: '/admin', component: Stub},
+            {name: 'admin-coverage', path: '/admin/coverage', component: Stub},
         ],
     })
 }

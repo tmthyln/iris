@@ -18,6 +18,11 @@ async function mountPanel({bookmarked = okPage([]) as Awaited<ReturnType<typeof 
     return mounted
 }
 
+it('links to the admin pages', async () => {
+    const {wrapper} = await mountPanel()
+    expect(wrapper.findAll('a').find(a => a.text() === 'Admin')!.attributes('href')).toBe('/admin')
+})
+
 describe('feed list', () => {
     it('shows a loading message while feeds load', async () => {
         stubClientPending('getFeeds')

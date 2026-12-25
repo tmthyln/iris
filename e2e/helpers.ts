@@ -27,10 +27,10 @@ export class PublishedFeed {
     }
 
     /** Post something new, as its newest item. */
-    async post(name: string) {
+    async post(name: string, date = new Date()) {
         const title = this.postTitle(name)
         const link = `${this.url}/${encodeURIComponent(title)}`
-        this.posts.unshift(`<item><title>${title}</title><guid>${link}</guid><link>${link}</link><description>About ${title}</description><pubDate>${new Date().toUTCString()}</pubDate></item>`)
+        this.posts.unshift(`<item><title>${title}</title><guid>${link}</guid><link>${link}</link><description>About ${title}</description><pubDate>${date.toUTCString()}</pubDate></item>`)
         await this.request.put(this.url, {data: `<?xml version="1.0"?>
             <rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom"><channel>
             <title>${this.title}</title><link>${this.url}/home</link><description>All about ${this.title}</description>

@@ -1,7 +1,7 @@
 import {env} from 'cloudflare:workers'
 import {afterEach, beforeEach, describe, expect, test, vi} from 'vitest'
 import {measureFeedCoverage} from './coverage'
-import {extendFileCoverage, getFeedCoverage} from './crud'
+import {extendFileCoverage, getAllFeedsCoverage, getFeedCoverage} from './crud'
 import {app} from './endpoints'
 import {refreshFeed} from './flows'
 import {ServerFeedFile} from './models'
@@ -99,6 +99,38 @@ describe('getFeedCoverage', () => {
         const {env: e} = testEnv()
         expect(await (await app.request('/api/feed/feed-a/coverage', {}, e)).json()).toEqual(await coverage())
         expect((await app.request('/api/feed/nope/coverage', {}, e)).status).toBe(404)
+    })
+})
+
+describe('getAllFeedsCoverage', () => {
+    test('answers each feed\'s own coverage, archived and unread feeds too', async () => {
+        await seedFile(5, null, {from: 0})
+        await seedFile(20, null, {from: 12})
+        await seedFeed({guid: 'feed-b', active: false})
+        await new ServerFeedFile({
+            feed_url: SOURCE_URL, fetched_at: dateAt(9), referenced_feed: 'feed-b', cached_file: 'b.rss', sha256_hash: 'b',
+            covers_from: dateAt(6), covers_to: dateAt(9),  // within feed-a's gap
+        }, '').persistTo(db, env.RSS_CACHE_BUCKET)
+        await seedFeed({guid: 'feed-c'})
+
+        const {env: e} = testEnv()
+        const {items} = await (await app.request('/api/coverage', {}, e)).json<{items: {feed_guid: string}[]}>()
+
+        const byGuid = new Map(items.map(item => [item.feed_guid, item]))
+        expect([...byGuid.keys()].sort()).toEqual(['feed-a', 'feed-b', 'feed-c'])
+        expect(byGuid.get('feed-a')).toEqual({feed_guid: 'feed-a', ...await coverage()})
+        expect(byGuid.get('feed-a')).toMatchObject({covers_from: dateAt(0), covers_to: dateAt(20), gaps: [{from: dateAt(5), to: dateAt(12)}]})
+        expect(byGuid.get('feed-b')).toMatchObject({covers_from: dateAt(6), covers_to: dateAt(9), gaps: []})
+        expect(byGuid.get('feed-c')).toEqual({feed_guid: 'feed-c', covers_from: null, covers_to: null, gaps: [], complete: false, unmeasured_files: 0})
+    })
+
+    test('tells which feeds were read back to their first post', async () => {
+        await seedFeed({guid: 'feed-b'})
+        await seedFeedSource('feed-b', {feed_url: 'https://b.example/feed?paged=*', kind: 'pages', actively_updating: false})
+        await db.prepare("UPDATE feed_source SET exhausted_at = ? WHERE referenced_feed = 'feed-b'").bind(dateAt(1)).run()
+
+        const complete = (await getAllFeedsCoverage(db)).filter(feed => feed.complete).map(feed => feed.feed_guid)
+        expect(complete).toEqual(['feed-b'])
     })
 })
 

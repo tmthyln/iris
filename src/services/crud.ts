@@ -6,7 +6,7 @@ import {log} from "./utils/log";
 import {encodeCursor, type ItemCursor, keyset, type SortOrder, toPage} from "./utils/cursor";
 import {BUILTIN_STREAMS, builtinStream, type ItemFilter, type StreamSort} from "../lib/streams";
 import {parseItemFilter} from "../lib/schemas/filter";
-import type {ClientFeedCoverage, ClientStream} from "../lib/schemas/responses";
+import type {ClientFeedCoverage, ClientFeedCoverageEntry, ClientStream} from "../lib/schemas/responses";
 import {coversFrom} from "./utils/covers-from";
 
 export async function getAdjacentFeedItems(db: D1Database, guid: string) {
@@ -278,35 +278,59 @@ export async function nextUnmeasuredFile(
 }
 
 /**
- * The time a feed's measured files cover, and the gaps in it, oldest first:
- * from the end of what is covered so far to the start of the next file.
+ * The time feeds' measured files cover, and the gaps in it, oldest first: from
+ * the end of what is covered so far to the start of the next file. By GUID, of
+ * one feed or of all; a feed no file was read for is left out.
  */
-export async function getFeedCoverage(db: D1Database, feedGuid: string): Promise<ClientFeedCoverage> {
-    const measured = 'FROM feed_file WHERE referenced_feed = ? AND covers_from < covers_to'
+async function readCoverage(db: D1Database, feedGuid?: string): Promise<Map<string, ClientFeedCoverage>> {
+    const only = feedGuid === undefined ? '' : 'referenced_feed = ? AND'
+    const measured = `FROM feed_file WHERE ${only} covers_from < covers_to`
+    const statement = (sql: string) => feedGuid === undefined ? db.prepare(sql) : db.prepare(sql).bind(feedGuid)
     const [bounds, gaps, unmeasured, pages] = await db.batch<Record<string, unknown>>([
-        db.prepare(`SELECT MIN(covers_from) AS covers_from, MAX(covers_to) AS covers_to ${measured}`).bind(feedGuid),
-        db.prepare(`
-            SELECT covered_to AS gap_from, covers_from AS gap_to
+        statement(`SELECT referenced_feed AS feed, MIN(covers_from) AS covers_from, MAX(covers_to) AS covers_to ${measured} GROUP BY referenced_feed`),
+        statement(`
+            SELECT feed, covered_to AS gap_from, covers_from AS gap_to
             FROM (
-                SELECT covers_from, MAX(covers_to) OVER (
+                SELECT referenced_feed AS feed, covers_from, MAX(covers_to) OVER (
+                    PARTITION BY referenced_feed
                     ORDER BY covers_from ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
                 ) AS covered_to
                 ${measured}
             )
             WHERE covers_from > covered_to
-            ORDER BY covers_from`).bind(feedGuid),
-        db.prepare('SELECT COUNT(*) AS count FROM feed_file WHERE referenced_feed = ? AND covers_from IS NULL').bind(feedGuid),
-        db.prepare("SELECT COUNT(*) AS count FROM feed_source WHERE referenced_feed = ? AND kind = 'pages' AND exhausted_at IS NOT NULL").bind(feedGuid),
+            ORDER BY feed, covers_from`),
+        statement(`SELECT referenced_feed AS feed, COUNT(*) AS count FROM feed_file WHERE ${only} covers_from IS NULL GROUP BY referenced_feed`),
+        statement(`SELECT DISTINCT referenced_feed AS feed FROM feed_source WHERE ${only} kind = 'pages' AND exhausted_at IS NOT NULL`),
     ])
-    const {covers_from, covers_to} = bounds.results[0] as {covers_from: string | null, covers_to: string | null}
 
-    return {
-        covers_from,
-        covers_to,
-        gaps: (gaps.results as {gap_from: string, gap_to: string}[]).map(({gap_from, gap_to}) => ({from: gap_from, to: gap_to})),
-        complete: (pages.results[0] as {count: number}).count > 0,
-        unmeasured_files: (unmeasured.results[0] as {count: number}).count,
+    const coverage = new Map<string, ClientFeedCoverage>()
+    const of = (feed: string) => {
+        const known = coverage.get(feed) ?? noCoverage()
+        coverage.set(feed, known)
+        return known
     }
+    for (const {feed, covers_from, covers_to} of bounds.results as {feed: string, covers_from: string, covers_to: string}[]) {
+        Object.assign(of(feed), {covers_from, covers_to})
+    }
+    for (const {feed, gap_from, gap_to} of gaps.results as {feed: string, gap_from: string, gap_to: string}[]) {
+        of(feed).gaps.push({from: gap_from, to: gap_to})
+    }
+    for (const {feed, count} of unmeasured.results as {feed: string, count: number}[]) of(feed).unmeasured_files = count
+    for (const {feed} of pages.results as {feed: string}[]) of(feed).complete = true
+    return coverage
+}
+
+const noCoverage = (): ClientFeedCoverage => ({covers_from: null, covers_to: null, gaps: [], complete: false, unmeasured_files: 0})
+
+/** How complete a feed's history is. */
+export async function getFeedCoverage(db: D1Database, feedGuid: string): Promise<ClientFeedCoverage> {
+    return (await readCoverage(db, feedGuid)).get(feedGuid) ?? noCoverage()
+}
+
+/** How complete every feed's history is, archived feeds too. */
+export async function getAllFeedsCoverage(db: D1Database): Promise<ClientFeedCoverageEntry[]> {
+    const [feeds, coverage] = await Promise.all([getFeeds(db, {includeArchived: true}), readCoverage(db)])
+    return feeds.map(({guid}) => ({feed_guid: guid, ...coverage.get(guid) ?? noCoverage()}))
 }
 
 /** When the feed was last known whole by a refresh: the end of what its latest live file covers. */

@@ -71,6 +71,11 @@ const downloadCount = computed(() => Object.keys(downloadStore.downloadedItems).
           <span v-if="downloadCount > 0" class="tag is-dark ml-2">{{ downloadCount }}</span>
         </router-link>
       </li>
+      <li>
+        <router-link :to="{name: 'admin'}">
+          Admin
+        </router-link>
+      </li>
     </ul>
 
     <hr>

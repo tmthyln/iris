@@ -37,6 +37,8 @@ export type FeedAdded = Json<Rpc['api']['feed']['$post']>
 export type FeedAddress = Json<Rpc['api']['feed'][':guid']['address']['$get']>['items'][number]
 export type AddressLookup = Json<Rpc['api']['feed'][':guid']['address']['lookup']['$post']>
 export type AddressPatch = InferRequestType<Rpc['api']['feed'][':guid']['address'][':url']['$patch']>['json']
+/** One feed's coverage among all feeds'. */
+export type FeedCoverageEntry = Json<Rpc['api']['coverage']['$get']>['items'][number]
 export type FeedCoverage = Json<Rpc['api']['feed'][':guid']['coverage']['$get']>
 
 export type FeedItemPreview = Json<Rpc['api']['queue']['$get']>['items'][number]

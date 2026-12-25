@@ -25,6 +25,7 @@ import {
     getActiveTranscriptRequest,
     deleteFeedSources,
     getFeedCoverage,
+    getAllFeedsCoverage,
     setAddressActive,
     setPrimaryAddress,
     getFeeds,
@@ -340,6 +341,7 @@ const feedRoutes = new Hono<Bindings>()
 
         return c.json(await getFeedCoverage(c.env.DB, feedGuid), 200)
     })
+    .get('/coverage', async (c) => c.json({items: await getAllFeedsCoverage(c.env.DB)}, 200))
     .get('/feed/:guid/address', async (c) => {
         const feedGuid = c.req.param('guid')
         const feed = await ServerFeed.get(c.env.DB, feedGuid)

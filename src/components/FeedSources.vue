@@ -2,6 +2,7 @@
 import {computed, nextTick, ref, useTemplateRef, watch} from "vue";
 import {formatTimeAgo, onKeyStroke} from "@vueuse/core";
 import {useFeedSources} from "../composables/useFeedSources.ts";
+import {gapLength as length, likelyGaps} from "../coverage.ts";
 import {formatDay, formatSpan} from "../format.ts";
 import {safeLinkUrl} from "../htmlproc.ts";
 import type {AddressLookup, ApiResult, Feed, FeedAddress} from "../types.ts";
@@ -50,14 +51,7 @@ async function run<T>(what: string, call: () => Promise<ApiResult<T>>): Promise<
 
 /* ── History ── */
 
-const DAY = 24 * 60 * 60 * 1000
-const length = ({from, to}: {from: string, to: string}) => Date.parse(to) - Date.parse(from)
-
-/** The gaps long enough to have lost something, going by how often the feed posts; the others are only unproven. */
-const gaps = computed(() => {
-    const usual = Math.max(1, props.feed.update_frequency ?? 1) * DAY * 1.5
-    return (coverage.value?.gaps ?? []).filter(gap => length(gap) > usual)
-})
+const gaps = computed(() => likelyGaps(coverage.value?.gaps ?? [], props.feed.update_frequency))
 const longestGaps = computed(() => [...gaps.value].sort((a, b) => length(b) - length(a)).slice(0, 10))
 
 const history = computed(() => {
