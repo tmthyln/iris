@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- https://github.com/tmthyln/iris/commits/main.atom, shortened to one entry and its subject. -->
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/" xml:lang="en-US">
+  <id>tag:github.com,2008:/tmthyln/iris/commits/main</id>
+  <link type="text/html" rel="alternate" href="https://github.com/tmthyln/iris/commits/main"/>
+  <link type="application/atom+xml" rel="self" href="https://github.com/tmthyln/iris/commits/main.atom"/>
+  <title>Recent Commits to iris:main</title>
+  <updated>2026-12-25T05:37:54Z</updated>
+  <entry>
+    <id>tag:github.com,2008:Grit::Commit/4571bf6647db4b54d9f737ba12788e5913544758</id>
+    <link type="text/html" rel="alternate" href="https://github.com/tmthyln/iris/commit/4571bf6647db4b54d9f737ba12788e5913544758"/>
+    <title>
+        Show all feeds&#39; coverage on one admin page
+    </title>
+    <updated>2026-12-25T05:37:54Z</updated>
+    <author>
+      <name>tmthyln</name>
+      <uri>https://github.com/tmthyln</uri>
+    </author>
+    <content type="html">
+      &lt;pre style=&#39;white-space:pre-wrap;width:81ex&#39;&gt;Show all feeds&amp;#39; coverage on one admin page&lt;/pre&gt;
+    </content>
+  </entry>
+</feed>

@@ -4,5 +4,5 @@ export const FETCH_USER_AGENT = 'Iris/1.0 (+https://github.com/tmthyln/iris)'
 
 export { sha256Encode } from './crypto'
 export { fetchRssFile } from './fetch-rss'
-export { parseRssText, computeFeedItemContentHash } from './parse-rss'
-export type { ChannelData, ChannelItemData } from './parse-rss'
+export { parseRssText, parseFeedDocument, computeFeedItemContentHash } from './parse-rss'
+export type { ChannelData, ChannelItemData, ParsedFeedData } from './parse-rss'

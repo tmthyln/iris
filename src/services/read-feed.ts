@@ -3,7 +3,7 @@
  * it is no use, in words the app shows as they are.
  */
 import type {FetchFileResult, FetchSuccessFileResult} from './types'
-import {fetchRssFile, parseRssText} from './utils/files'
+import {fetchRssFile, parseFeedDocument, type ParsedFeedData} from './utils/files'
 import {log} from './utils/log'
 
 const NO_CONNECTION = 'Could not connect to this site. Check the URL for typos.'
@@ -39,18 +39,17 @@ export async function fetchFeedAt(url: string): Promise<Failure | {error: null, 
     return file.status === 'error' ? {error: explain(url, file)} : {error: null, file}
 }
 
-export function parseFeed(file: FetchSuccessFileResult): Failure | {error: null} & ReturnType<typeof parseRssText> {
+export function parseFeed(file: FetchSuccessFileResult): Failure | {error: null} & ParsedFeedData {
     const {content, metadata: {requestUrl: url}} = file
-    const start = content.slice(0, 2000)
-    if (/<feed[\s>]/.test(start) && !/<rss[\s>]/.test(start)) {
-        return {error: "This is an Atom feed, which Iris can't read. If the site has an RSS feed too, try that one."}
-    }
-    if (/<rdf:RDF[\s>]/.test(start)) {
-        return {error: "This is an RSS 1.0 feed, which Iris can't read. If the site has a newer one, try that one."}
-    }
-    if (!/<channel[\s>]/.test(content)) return {error: "What is at this URL isn't an RSS feed."}
     try {
-        const {channel, items} = parseRssText(content)
+        const parsed = parseFeedDocument(content)
+        if (!parsed) {
+            if (/<rdf:RDF[\s>]/.test(content.slice(0, 2000))) {
+                return {error: "This is an RSS 1.0 feed, which Iris can't read. If the site has a newer one, try that one."}
+            }
+            return {error: "What is at this URL isn't an RSS or Atom feed."}
+        }
+        const {channel, items} = parsed
         // A feed is known by these (its guid falls back to its title)
         if (channel.guid && channel.title) return {error: null, channel, items}
         return {error: "This feed has no title, so Iris can't add it."}

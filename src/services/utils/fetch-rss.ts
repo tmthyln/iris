@@ -105,7 +105,7 @@ function responseTimestamp(dateHeader: string | null) {
     return (date && !Number.isNaN(date.getTime()) ? date : new Date()).toISOString()
 }
 
-/** The preferred type first: many pages link both, and Atom can't be read yet (#209). */
+/** Prefer RSS when a page publishes both formats. */
 const RSS_LINK_TYPES = ['application/rss+xml', 'application/atom+xml']
 
 /** Returns the page's first RSS/Atom `<link>` as an absolute http(s) URL, resolving its href against `pageUrl`. */

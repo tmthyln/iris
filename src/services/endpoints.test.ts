@@ -223,9 +223,9 @@ describe('POST /api/feed', () => {
         ['an error', () => new Response('down', {status: 500}), 'The site answered with an error (500). Try again later.'],
         ['not found', () => new Response('gone', {status: 404}), 'There is nothing at this URL (the site answered 404).'],
         ['no connection', () => { throw new TypeError('connection refused') }, 'Could not connect to this site. Check the URL for typos.'],
-        ['an Atom feed', () => new Response('<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"><title>A</title></feed>'),
-            "This is an Atom feed, which Iris can't read. If the site has an RSS feed too, try that one."],
-        ['something else', () => new Response('{"a": 1}'), "What is at this URL isn't an RSS feed."],
+        ['other XML', () => new Response('<other><channel><title>A</title></channel></other>'), "What is at this URL isn't an RSS or Atom feed."],
+        ['unrelated feed', () => new Response('<feed xmlns="urn:other"><title>A</title></feed>'), "What is at this URL isn't an RSS or Atom feed."],
+        ['something else', () => new Response('{"a": 1}'), "What is at this URL isn't an RSS or Atom feed."],
         ['RSS 1.0', () => new Response('<rdf:RDF xmlns="http://purl.org/rss/1.0/"><channel><title>A</title></channel></rdf:RDF>'),
             "This is an RSS 1.0 feed, which Iris can't read. If the site has a newer one, try that one."],
         ['a feed without a title', () => new Response('<rss><channel><link>https://example.com</link></channel></rss>'), "This feed has no title, so Iris can't add it."],
@@ -260,6 +260,22 @@ describe('POST /api/feed', () => {
         expect(queue.tasks()).toHaveLength(2)
         await json('/api/feed/feed-a', 'PATCH', {active: false}, env)
         expect(await read<unknown>(await json('/api/feed', 'POST', {url}, env))).toMatchObject({outcome: 'restored', feed: {active: true}})
+    })
+
+    test('adds the Atom feed linked from a page and stores its post', async () => {
+        const page = '<!doctype html><link rel="alternate" type="application/atom+xml" href="/feed.atom">'
+        const atom = `<feed xmlns="http://www.w3.org/2005/Atom">
+            <title>Blog</title><id>urn:blog</id><updated>2026-01-01T00:00:00Z</updated>
+            <entry><id>urn:post</id><title>Post</title><updated>2026-01-01T00:00:00Z</updated>
+                <link href="https://example.com/post"/><summary>News</summary>
+            </entry>
+        </feed>`
+        mockFetch({[url]: new Response(page), 'https://example.com/feed.atom': new Response(atom)})
+        const response = await json('/api/feed', 'POST', {url}, testEnv().env)
+        expect(response.status).toBe(200)
+        expect(await read<unknown>(response)).toMatchObject({outcome: 'added', feed: {guid: 'urn:blog'}, posts: 1})
+        expect(await db.prepare('SELECT guid, link, description FROM feed_item').first())
+            .toEqual({guid: 'urn:post', link: 'https://example.com/post', description: 'News'})
     })
 
     test('adds a feed with odd values in it', async () => {

@@ -1,6 +1,7 @@
 import {describe, it, expect} from 'vitest'
 import {parseRssText} from './files'
 import BLOG_RSS from '../../assets/test/test_rss_johndcook.rss?raw'
+import COMMITS_ATOM from '../../assets/test/iris-commits.atom?raw'
 
 // Minimal podcast RSS with iTunes/enclosure data for testing podcast-specific parsing
 const PODCAST_RSS = `<?xml version="1.0" encoding="UTF-8"?>
@@ -400,10 +401,75 @@ describe('parseRssText with minimal RSS', () => {
 })
 
 /******************************************************************************
+ * parseRssText — Atom
+ *****************************************************************************/
+
+describe('parseRssText with Atom', () => {
+    it('reads the Iris commit feed, whose authors are on the entries', () => {
+        const {channel, items} = parseRssText(COMMITS_ATOM)
+        expect(channel).toMatchObject({
+            guid: 'tag:github.com,2008:/tmthyln/iris/commits/main',
+            title: 'Recent Commits to iris:main',
+            link: 'https://github.com/tmthyln/iris/commits/main',
+            source_url: 'https://github.com/tmthyln/iris/commits/main.atom',
+            author: 'tmthyln',
+            last_updated: '2026-12-25T05:37:54Z',
+        })
+        const hash = '4571bf6647db4b54d9f737ba12788e5913544758'
+        expect(items).toMatchObject([{
+            guid: `tag:github.com,2008:Grit::Commit/${hash}`,
+            title: "Show all feeds' coverage on one admin page",
+            link: `https://github.com/tmthyln/iris/commit/${hash}`,
+            date: '2026-12-25T05:37:54Z',
+            encoded_content: expect.stringContaining('<pre '),
+        }])
+    })
+
+    it('keeps a summary separate from the full post and defaults a missing rel to alternate', () => {
+        const {channel, items} = parseRssText(`<feed xmlns="http://www.w3.org/2005/Atom">
+            <title>Posts</title><subtitle>News</subtitle><author><name>Editor</name></author>
+            <link rel="self" href="https://example.com/atom"/>
+            <entry><id>one</id><author><name>Writer</name></author>
+                <link rel="replies" href="https://example.com/comments"/><link href="https://example.com/post"/>
+                <summary>Short version</summary><content type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml"><p>Full post</p></div></content>
+            </entry>
+            <entry><id>two</id><title>Another</title><summary type="html">&lt;b&gt;Just a summary&lt;/b&gt;</summary></entry>
+        </feed>`)
+        expect(channel).toMatchObject({description: 'News', author: 'Editor', link: '', source_url: 'https://example.com/atom'})
+        expect(items).toMatchObject([
+            {guid: 'one', link: 'https://example.com/post', description: 'Short version', encoded_content: expect.stringContaining('<p>Full post</p>')},
+            {guid: 'two', description: '<b>Just a summary</b>'},
+        ])
+    })
+
+    it('reads an enclosure separately from the link and preserves numeric text', () => {
+        const {items} = parseRssText(`<feed xmlns="http://www.w3.org/2005/Atom">
+            <title>Show</title><entry><id>urn:episode:1</id><title>001</title>
+                <link rel="enclosure" href="https://example.com/1.mp3" type="audio/mpeg"/>
+                <link rel="alternate" href="https://example.com/1"/>
+            </entry></feed>`)
+        expect(items[0]).toMatchObject({
+            title: '001', link: 'https://example.com/1', enclosure_url: 'https://example.com/1.mp3', enclosure_type: 'audio/mpeg',
+        })
+    })
+
+    it('accepts an empty, namespace-prefixed feed', () => {
+        const xml = `<?xml version="1.0"?><?example <rss> ?><!-- example <html> -->
+            <atom:feed xmlns:atom="http://www.w3.org/2005/Atom"><atom:title>New blog</atom:title></atom:feed>`
+        expect(parseRssText(xml)).toMatchObject({channel: {title: 'New blog'}, items: []})
+    })
+})
+
+/******************************************************************************
  * parseRssText — edge cases
  *****************************************************************************/
 
 describe('parseRssText edge cases', () => {
+    it('keeps RSS parsing unchanged when a comment mentions Atom', () => {
+        const xml = '<rss><channel><title>Example</title><item><title>A &#8211; B</title></item></channel></rss>'
+        expect(parseRssText('<!-- Atom <feed> alternative -->' + xml).items).toEqual(parseRssText(xml).items)
+    })
+
     it('handles guid with isPermaLink attribute (extracts #text)', () => {
         const rss = `<?xml version="1.0" encoding="UTF-8"?>
         <rss version="2.0">
